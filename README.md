@@ -41,7 +41,7 @@ GH=mock_github_masked
     ],
     "PostToolUse": [
       {
-        "matcher": "Read|Grep|WebFetch|TaskOutput|LSP|mcp__.*",
+        "matcher": "Read|Grep|WebFetch|TaskOutput|LSP|Write|Edit|NotebookEdit|mcp__.*",
         "hooks": [{ "type": "command", "command": "<本仓>/bin/hook claude after" }]
       }
     ]
@@ -49,7 +49,7 @@ GH=mock_github_masked
 }
 ```
 
-Bash 与 `!` 命令走 `CLAUDE_CODE_SHELL_PREFIX`，边输出边遮，后台任务写进文件的内容也是遮过的；其他工具走 hook。执行前的那个 hook 做两件事：拦下写占位符的调用；遮盖程序启动不了时不让工具执行，这样就读不到原文。
+Bash 与 `!` 命令走 `CLAUDE_CODE_SHELL_PREFIX`，边输出边遮，后台任务写进文件的内容也是遮过的；其他工具走 hook。执行前的那个 hook 做两件事：拦下写占位符的调用；遮盖程序启动不了时不让工具执行，这样就读不到原文。执行后的 hook 也要管编辑工具：Claude Code 会把改前的整份文件存进本地会话记录。交互会话另在 `~/.claude/file-history/` 留一份改前备份，这份遮不了，密钥文件最好在自己的编辑器里改。
 
 ### Codex：`~/.codex/hooks.json`
 
