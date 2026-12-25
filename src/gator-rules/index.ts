@@ -7,6 +7,7 @@ export {
   type KeywordRule,
   parseKeywords,
 } from './keywords.ts';
+export { OWN_PATTERNS } from './own-rules.ts';
 export { findPlaceholders, HIDDEN_RULE_ID, placeholderFor } from './placeholder.ts';
 export { redact, Redactor, type RedactResult } from './redact.ts';
 export { redactAssignments } from './redact-assignments.ts';

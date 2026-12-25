@@ -36,28 +36,36 @@ const OWN_RULES = Object.entries(OWN_PATTERNS)
 
 /**
  * 带权限信息的 JWT 常有 2 到 6KB，会跨段，所以按整段文本匹配。
- * 开头用「前面不是词字符也不是 -」而不是 \b：每一串只从头试一次，保证线性。
+ * 开头只要求前面不是词字符：git diff 的删除行会让 - 紧贴着密钥。第一截里没有 - 和 .，所以仍是线性的。
  */
 const JWT = {
   id: 'secret:jwt',
-  pattern: /(?<![\w-])ey[A-Za-z0-9]{17,}\.ey[\w/\\-]{17,}\.(?:[\w/\\-]{10,}={0,2})?/g,
+  pattern: /(?<!\w)ey[A-Za-z0-9]{17,}\.ey[\w/\\-]{17,}\.(?:[\w/\\-]{10,}={0,2})?/g,
 };
+/** 不切段、按整段文本匹配的规则 */
+const TEXT_RULES = [...OWN_RULES, JWT];
+
+/** 字符串里写成 \n、\r、\t 的空白，多层转义时有好几个反斜杠 */
+const ESCAPED_WHITESPACE = /(?<!\\)\\+[nrt]/g;
+
+/** 转义的空白换成等长的空格，否则 \n 的 n 会和后面的密钥连成一个词 */
+function blankEscapes(text: string): string {
+  return text.includes('\\')
+    ? text.replaceAll(ESCAPED_WHITESPACE, (escape) => ' '.repeat(escape.length))
+    : text;
+}
 
 /**
- * 字符串里写成 \n、\r、\t 的空白，多层转义时有好几个反斜杠。
- * 后面是 npm_、rk_live_ 剩下的部分时，那个字母属于密钥。
+ * 反斜杠后面的 n、r、t 可能是换行，也可能是密钥的第一个字母（C:\nvapi-…），看不出来，两种读法都查。
+ * 长度相同，下标通用；没有转义时只有一种。
  */
-const ESCAPED_WHITESPACE = /(?<!\\)\\+[nrt](?!pm_|k_live_)/g;
+function readings(text: string): ReadonlySet<string> {
+  return new Set([text, blankEscapes(text)]);
+}
 
-/**
- * 匹配前的整理，长度不变，下标仍然对得上：占位符换成空格，遮过的不再命中；
- * 转义的换行换成空格，否则 \n 的 n 会和后面的密钥连成一个词。
- */
+/** 找私钥块之前的整理，长度不变：占位符与转义的空白都换成空格 */
 export function normalize(text: string): string {
-  const blanked = blankPlaceholders(text);
-  return blanked.includes('\\')
-    ? blanked.replaceAll(ESCAPED_WHITESPACE, (escape) => ' '.repeat(escape.length))
-    : blanked;
+  return blankEscapes(blankPlaceholders(text));
 }
 
 interface CompiledRule {
@@ -143,18 +151,26 @@ const CREDENTIAL_RULES: ReadonlySet<string> = new Set([
 ]);
 const VARIABLE = /^\$(?:\{[^}]*\}|\([^)]*\)|\w+)$/;
 const SAMPLE_WORD = /^(?:<[^>]*>|change(?:it|me)|pass(?:word)?|pwd|test|token|\*+|x+)$/i;
-/** 20 位以上且带数字：令牌写在用户名位置，密码随便填（curl -u <令牌>:x） */
-const TOKEN_LIKE = /^(?=.*\d)[\w.=-]{20,}$/;
+/** 外面的引号，最多两层（'"a:b"'）；中间的引号是密码的一部分 */
+const OUTER_QUOTES = /^["']{1,2}|["']{1,2}$/g;
+
+/** 20 位以上，带数字或大小写混着：令牌写在用户名位置，密码随便填（curl -u <令牌>:x） */
+function isTokenLike(user: string): boolean {
+  return (
+    /^[\w.+/=-]{20,}$/.test(user) && (/\d/.test(user) || (/[a-z]/.test(user) && /[A-Z]/.test(user)))
+  );
+}
 
 /** 密码里可以有 @，所以连接串的主机从最后一个 @ 算起；curl -u 的值里没有主机 */
 function splitCredential(value: string): readonly [user: string, password: string] {
   const schemeEnd = value.indexOf('://');
   const hostStart = schemeEnd === -1 ? value.length : value.lastIndexOf('@');
-  const credential = value
-    .slice(schemeEnd === -1 ? 0 : schemeEnd + 3, hostStart)
-    .replaceAll(/["']/g, '');
+  const credential = value.slice(schemeEnd === -1 ? 0 : schemeEnd + 3, hostStart);
   const colon = credential.indexOf(':');
-  return [credential.slice(0, colon), credential.slice(colon + 1)];
+  return [
+    credential.slice(0, colon).replaceAll(OUTER_QUOTES, ''),
+    credential.slice(colon + 1).replaceAll(OUTER_QUOTES, ''),
+  ];
 }
 
 /** 整个密码就是变量、<占位> 或示例词：curl -u "$USER:$PASS"、mongodb://user:password@host；没写密码时看用户名 */
@@ -164,7 +180,7 @@ function isPasswordReference(ruleId: string, value: string): boolean {
   }
   const [user, password] = splitCredential(value);
   const secret = password === '' ? user : password;
-  return (VARIABLE.test(secret) || SAMPLE_WORD.test(secret)) && !TOKEN_LIKE.test(user);
+  return VARIABLE.test(secret) || (SAMPLE_WORD.test(secret) && !isTokenLike(user));
 }
 
 /** 最后一种是 JSON 里转义的斜杠 */
@@ -182,6 +198,13 @@ interface Segment {
   readonly offset: number;
   readonly isFirst: boolean;
   readonly isLast: boolean;
+}
+
+/** 先换转义再切段：转义可能正好跨在切口上 */
+function* splitReadings(line: string, offset: number): Generator<Segment> {
+  for (const reading of readings(line)) {
+    yield* splitLine(reading, offset);
+  }
 }
 
 function* splitLine(line: string, offset: number): Generator<Segment> {
@@ -227,12 +250,15 @@ function findInSegment(compiled: CompiledRule, segment: Segment): Finding[] {
 
 function findOwn(text: string): Finding[] {
   const findings: Finding[] = [];
-  for (const { start, end } of findKeyBlocks(text)) {
+  const blocks = findKeyBlocks(blankEscapes(text));
+  for (const { start, end } of blocks) {
     findings.push({ ruleId: 'secret:private-key', start, end });
   }
-  for (const { id, pattern } of [...OWN_RULES, JWT]) {
-    for (const match of text.matchAll(pattern)) {
-      findings.push({ ruleId: id, start: match.index, end: match.index + match[0].length });
+  for (const reading of readings(text)) {
+    for (const { id, pattern } of TEXT_RULES) {
+      for (const match of reading.matchAll(pattern)) {
+        findings.push({ ruleId: id, start: match.index, end: match.index + match[0].length });
+      }
     }
   }
   return findings;
@@ -242,7 +268,7 @@ function findImported(text: string, deadline: number): FindResult {
   const findings: Finding[] = [];
   let offset = 0;
   for (const line of text.split('\n')) {
-    for (const segment of splitLine(line, offset)) {
+    for (const segment of splitReadings(line, offset)) {
       if (performance.now() > deadline) {
         return { complete: false, findings };
       }
@@ -286,7 +312,7 @@ function mergeOverlaps(findings: readonly Finding[], text: string): Finding[] {
 }
 
 export function findSecrets(text: string, timeLimitMs: number = TIME_LIMIT_MS): FindResult {
-  const input = normalize(text);
+  const input = blankPlaceholders(text);
   const { complete, findings } = findImported(input, performance.now() + timeLimitMs);
   return { complete, findings: mergeOverlaps([...findOwn(input), ...findings], input) };
 }

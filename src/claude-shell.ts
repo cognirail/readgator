@@ -5,6 +5,7 @@ import { constants } from 'node:os';
 import { pipeline } from 'node:stream/promises';
 
 import { SecretStream, SensitiveFileStream } from './mask-stream.ts';
+import { findPlaceholderWrite } from './placeholder-write.ts';
 import { doesPrintSensitiveFile } from './sensitive-command.ts';
 
 const EXIT_CODE_FD = 3;
@@ -19,7 +20,12 @@ function isSameTarget(): boolean {
   return out.dev === error.dev && out.ino === error.ino;
 }
 
-const command = process.argv[2] ?? '';
+const requested = process.argv[2] ?? '';
+const refusal = findPlaceholderWrite('Bash', { command: requested });
+if (refusal !== undefined) {
+  process.stderr.write(`${refusal}\n`);
+}
+const command = refusal === undefined ? requested : 'exit 1';
 const isSensitive = doesPrintSensitiveFile(command);
 const isMerged = !isSensitive && isSameTarget();
 const shell = /\/(?:ba|z)sh$/.test(process.env.SHELL ?? '') ? process.env.SHELL : undefined;
@@ -37,10 +43,13 @@ for (const output of [child.stdout, child.stderr]) {
     state.lastOutputAt = Date.now();
   });
 }
-const mask = isSensitive ? new SensitiveFileStream() : new SecretStream();
+/** 标准错误一般是报错，照常显示；命令把内容转到标准错误时才按敏感文件遮 */
+const isErrorSensitive = isSensitive && />\s*&\s*2|\/dev\/stderr/.test(command);
+const outputMask = isSensitive ? new SensitiveFileStream() : new SecretStream();
+const errorMask = isErrorSensitive ? new SensitiveFileStream() : new SecretStream();
 const drained = Promise.all([
-  pipeline(child.stdout, mask, process.stdout, { end: false }),
-  pipeline(child.stderr, new SecretStream(), process.stderr, { end: false }),
+  pipeline(child.stdout, outputMask, process.stdout, { end: false }),
+  pipeline(child.stderr, errorMask, process.stderr, { end: false }),
 ]);
 
 const exitCode = await new Promise<number>((resolve, reject) => {
@@ -51,13 +60,16 @@ const exitCode = await new Promise<number>((resolve, reject) => {
 });
 
 const exitedAt = Date.now();
-/** 写出后外层 bin/claude-shell 立刻结束，agent 不用等后台进程；本进程留着继续遮它的输出 */
+/** 写出后外层 bin/claude-shell 立刻结束，agent 不用等后台进程；本进程留着继续遮它的输出。攒着的先放出来 */
 function reportExit(): void {
-  if (!state.isReported) {
-    state.isReported = true;
-    writeSync(EXIT_CODE_FD, `${String(exitCode)}\n`);
-    closeSync(EXIT_CODE_FD);
+  if (state.isReported) {
+    return;
   }
+  state.isReported = true;
+  process.stdout.write(outputMask.takePending());
+  process.stderr.write(errorMask.takePending());
+  writeSync(EXIT_CODE_FD, `${String(exitCode)}\n`);
+  closeSync(EXIT_CODE_FD);
 }
 const timer = setInterval(() => {
   const now = Date.now();

@@ -56,6 +56,24 @@ void test('加载 .env 的命令，输出照常显示', () => {
   assert.equal(runShell('. ./.env; echo "port $PORT"').stdout, 'port 3000\n');
 });
 
+void test('转到标准错误的 .env 内容也遮住', () => {
+  const { stderr } = runShell('cat .env >&2');
+  assert.ok(stderr.includes(`DB=${MASKED_VALUE}`));
+  assert.ok(!stderr.includes(PLAIN_PASSWORD));
+});
+
+void test('有后台进程占着输出时，前面攒着的内容照样放出来', () => {
+  assert.match(runShell('cat .env; sleep 1 &').stdout, new RegExp(`DB=${MASKED_VALUE}`));
+  assert.equal(runShell("printf 'no newline'; sleep 1 &").stdout, 'no newline');
+});
+
+void test('命令要把占位符写进文件时不执行', () => {
+  const { status, stderr } = runShell(`echo "DB=${MASKED_VALUE}" > .env`);
+  assert.equal(status, 1);
+  assert.match(stderr, /readGator/);
+  assert.ok(readFileSync(path.join(directory, '.env'), 'utf8').includes(PLAIN_PASSWORD));
+});
+
 void test('被信号终止时退出码是 128 + 信号编号', () => {
   assert.equal(runShell('kill -9 $$').status, 137);
 });
@@ -95,8 +113,13 @@ interface HookResult {
   readonly output: unknown;
 }
 
-function runHook(agent: string, event: object, env: NodeJS.ProcessEnv = {}): HookResult {
-  const { status, stdout } = spawnSync(path.join(BIN, 'hook'), [agent], {
+function runHook(
+  agent: string,
+  event: object,
+  env: NodeJS.ProcessEnv = {},
+  phase = 'after',
+): HookResult {
+  const { status, stdout } = spawnSync(path.join(BIN, 'hook'), [agent, phase], {
     encoding: 'utf8',
     env: { ...baseEnv, ...env },
     input: JSON.stringify(event),
@@ -170,8 +193,14 @@ void test('遮盖程序启动不了：给出固定的已隐藏，不出现原文
   ] as const) {
     assert.ok(JSON.stringify(runHook(agent, event, env).output).includes(HIDDEN), agent);
   }
-  const other = runHook('claude', { ...claudeEvent, tool_name: 'Grep' }, env).output;
-  assert.match(JSON.stringify(other), /"continue":false/);
-  const write = { hook_event_name: 'PreToolUse', tool_name: 'Write', tool_input: {} };
-  assert.equal(runHook('claude', write, env).status, 2);
+});
+
+void test('遮盖程序启动不了：工具执行前就拒绝，内容里提到别的事件名也一样', () => {
+  const env = { PATH: `${brokenPath}:/usr/bin:/bin` };
+  const event = { note: '"hook_event_name":"PostToolUse"' };
+  for (const agent of ['claude', 'codex', 'agy']) {
+    const { status, output } = runHook(agent, event, env, 'before');
+    assert.equal(status, 0);
+    assert.match(JSON.stringify(output), /"(?:permissionDecision|decision)":"deny"/, agent);
+  }
 });

@@ -1,8 +1,9 @@
 // 用法：hook.ts <claude|codex|agy>，从标准输入读 hook 事件，向标准输出写决定。
-// 出错时不在这里兜底：退出码非 0，由外层 bin/hook 输出「已隐藏」。
+// 出错时不在这里兜底：退出码非 0，由外层 bin/hook 拒绝这次调用，或输出「已隐藏」。
 import { readFileSync } from 'node:fs';
 
-import { findPlaceholderWrite, maskToolResult } from './tool-result.ts';
+import { findPlaceholderWrite } from './placeholder-write.ts';
+import { maskToolResult } from './tool-result.ts';
 
 type Json = Readonly<Record<string, unknown>>;
 
@@ -18,12 +19,8 @@ function isSame(left: unknown, right: unknown): boolean {
   return JSON.stringify(left) === JSON.stringify(right);
 }
 
-const WRITE_TOOLS = /^(?:Write|Edit|MultiEdit|NotebookEdit|apply_patch)$/;
-
 function denyWrite(event: Json): Json {
-  const reason = WRITE_TOOLS.test(toText(event.tool_name))
-    ? findPlaceholderWrite(toObject(event.tool_input))
-    : undefined;
+  const reason = findPlaceholderWrite(String(event.tool_name), toObject(event.tool_input));
   return reason === undefined
     ? {}
     : {
@@ -54,9 +51,10 @@ function decideCodex(event: Json): Json {
 }
 
 function decideAgy(event: Json): Json {
-  const input = toObject(toObject(event.toolCall).args);
+  const { name, args } = toObject(event.toolCall);
+  const input = toObject(args);
   if (event.hookEventName === 'PreToolUse') {
-    const reason = 'CommandLine' in input ? undefined : findPlaceholderWrite(input);
+    const reason = findPlaceholderWrite(String(name), input);
     return reason === undefined ? {} : { decision: 'deny', reason };
   }
   const masked = maskToolResult(input, event.result);

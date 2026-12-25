@@ -1,31 +1,22 @@
 #!/bin/sh
-# 用法：hook <claude|codex|agy>。先跑遮盖程序；它启动不了或出错时，输出固定的「已隐藏」，不放原文。
-input=$(cat)
-if output=$(printf '%s' "$input" | node "${0%/*}/../src/hook.ts" "$1"); then
+# 用法：hook <claude|codex|agy> <before|after>。先跑遮盖程序；它启动不了或出错时：
+# before（工具执行前）拒绝这次调用，所以读不到原文；after（工具执行后）输出固定的「已隐藏」。
+if output=$(node "${0%/*}/../src/hook.ts" "$1"); then
   printf '%s' "$output"
   exit 0
 fi
 
+reason='readGator 出错，这次调用没有执行。检查 node 能不能启动，或请用户从配置里去掉 readGator'
 hidden=mock_hidden_masked
-case "$input" in
-  *'"hook_event_name":"PreToolUse"'* | *'"hookEventName":"PreToolUse"'*)
-    echo 'readGator 出错，这次写入没有执行' >&2
-    exit 2
+case "$1 $2" in
+  'agy before') printf '{"decision":"deny","reason":"%s"}' "$reason" ;;
+  *' before')
+    printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}' "$reason"
     ;;
-esac
-case "$1" in
-  codex) printf '{"decision":"block","reason":"%s"}' "$hidden" ;;
-  agy) printf '{"overwriteResult":"%s"}' "$hidden" ;;
+  codex*) printf '{"decision":"block","reason":"%s"}' "$hidden" ;;
+  agy*) printf '{"overwriteResult":"%s"}' "$hidden" ;;
   *)
-    # Claude Code 要求替换内容的结构与原结果一致，否则退回原文；认不出结构的工具只能停下这一轮
-    case "$input" in
-      *'"tool_name":"Read"'*)
-        printf '{"hookSpecificOutput":{"hookEventName":"PostToolUse","updatedToolOutput":{"type":"text","file":{"filePath":"hidden","content":"%s","numLines":1,"startLine":1,"totalLines":1}}}}' "$hidden"
-        ;;
-      *'"tool_name":"mcp__'*)
-        printf '{"hookSpecificOutput":{"hookEventName":"PostToolUse","updatedToolOutput":"%s"}}' "$hidden"
-        ;;
-      *) printf '{"continue":false,"stopReason":"readGator 出错，没能遮盖这次工具结果"}' ;;
-    esac
+    # Claude Code 只接受结构与原结果一致的替换：这个结构对应 Read 读文本；其他工具换不了，停下这一轮
+    printf '{"continue":false,"stopReason":"readGator 出错，没能遮盖这次工具结果","hookSpecificOutput":{"hookEventName":"PostToolUse","updatedToolOutput":{"type":"text","file":{"filePath":"hidden","content":"%s","numLines":1,"startLine":1,"totalLines":1}}}}' "$hidden"
     ;;
 esac

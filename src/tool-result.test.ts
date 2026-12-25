@@ -1,12 +1,9 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
 import { test } from 'node:test';
 
 import { HIDDEN } from './mask.ts';
 import { FAKE_TOKEN, MASKED_TOKEN, MASKED_VALUE, PLAIN_PASSWORD } from './testing/fake-secret.ts';
-import { findPlaceholderWrite, maskToolResult } from './tool-result.ts';
+import { maskToolResult } from './tool-result.ts';
 
 function readResult(filePath: string, content: string): object {
   return { type: 'text', file: { filePath, content, numLines: 1, startLine: 1, totalLines: 1 } };
@@ -40,6 +37,44 @@ void test('搜索结果里来自 .env 的行遮住值，其他行不变', () => 
   });
 });
 
+void test('搜索结果的各种行首', () => {
+  const escape = String.fromCodePoint(27);
+  const prefixes = [
+    'HEAD:.env:3:',
+    'origin/main:app/.env:',
+    'credentials:3:',
+    '.env-',
+    '.env-12-',
+    'my app/.env:3:',
+    '/srv/a-1-b/.env:3:',
+  ];
+  for (const prefix of prefixes) {
+    assert.equal(
+      maskToolResult({}, `${prefix}DB=${PLAIN_PASSWORD}`),
+      `${prefix}DB=${MASKED_VALUE}`,
+      prefix,
+    );
+  }
+  assert.equal(
+    maskToolResult(
+      {},
+      `${escape}[35m.env${escape}[m:${escape}[32m3${escape}[m:DB=${PLAIN_PASSWORD}`,
+    ),
+    `.env:3:DB=${MASKED_VALUE}`,
+  );
+});
+
+void test('不是搜索结果的行不变', () => {
+  const text = [
+    '.env.local',
+    '-rw-r--r--  1 me  staff  12 .env-local',
+    '12:30:45 loaded .env',
+    'docs/a.md:3:see .env',
+    'const secret = 1;',
+  ].join('\n');
+  assert.equal(maskToolResult({}, text), text);
+});
+
 void test('MCP 结果：文字遮住，图片数据不动', () => {
   const image = { type: 'image', data: 'QUJD'.repeat(100), mimeType: 'image/png' };
   assert.deepEqual(maskToolResult({}, [{ type: 'text', text: FAKE_TOKEN }, image]), [
@@ -52,6 +87,11 @@ void test('data 字段里是普通文字时照样遮', () => {
   assert.deepEqual(maskToolResult({}, { data: FAKE_TOKEN }), { data: MASKED_TOKEN });
 });
 
+void test('data 字段是一长串令牌、旁边没写类型时，按普通文字处理', () => {
+  const data = `${FAKE_TOKEN}/${'QUJD'.repeat(100)}`;
+  assert.notDeepEqual(maskToolResult({}, { data }), { data });
+});
+
 void test('遮盖过程出错时全部隐藏', () => {
   const broken = {
     get file_path(): string {
@@ -59,21 +99,4 @@ void test('遮盖过程出错时全部隐藏', () => {
     },
   };
   assert.deepEqual(maskToolResult(broken, readResult('/a', FAKE_TOKEN)), readResult('/a', HIDDEN));
-});
-
-void test('写入内容带占位符时拒绝；文件里本来就有时放行', () => {
-  const directory = mkdtempSync(path.join(tmpdir(), 'readgator-'));
-  const file = path.join(directory, 'app.env');
-  const input = { file_path: file, content: `DB=${MASKED_VALUE}` };
-  writeFileSync(file, `DB=${PLAIN_PASSWORD}`);
-  assert.match(findPlaceholderWrite(input) ?? '', new RegExp(MASKED_VALUE));
-  writeFileSync(file, `说明：${MASKED_VALUE}`);
-  assert.equal(findPlaceholderWrite(input), undefined);
-});
-
-void test('只有被替换的旧文字带占位符时不拒绝', () => {
-  assert.equal(
-    findPlaceholderWrite({ file_path: '/none', old_string: MASKED_VALUE, new_string: 'x' }),
-    undefined,
-  );
 });

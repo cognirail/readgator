@@ -8,8 +8,8 @@ const LONG_BASE64 = /[A-Za-z0-9+/=]{20}/;
 const BASE64_WORD = /^[A-Za-z0-9+/=]+$/;
 const HEADER_FIELD = /\b(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset|MessageID): /;
 
-/** diff 的增删号。+ 也是 base64 字符，多去掉一个不影响判断 */
-const DIFF_MARK = /^\s*[-+]/;
+/** diff 的增删号，前面可能还有行号。+ 也是 base64 字符，多去掉一个不影响判断 */
+const DIFF_MARK = /^[-+]/;
 /** 行号、注释号、拼接字符串的加号：只有数字和标点，不算词 */
 const NOT_A_WORD = /^[\d+/=;-]*$/;
 
@@ -19,8 +19,8 @@ function isBodyLine(line: string): boolean {
     return true;
   }
   const words = line
-    .replace(DIFF_MARK, '')
     .split(/[\s"'`,\\|>:→#*]+/)
+    .map((word) => word.replace(DIFF_MARK, ''))
     .filter((word) => !NOT_A_WORD.test(word));
   return words.length === 0 || (words.length === 1 && BASE64_WORD.test(words[0] ?? ''));
 }

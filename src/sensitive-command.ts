@@ -12,8 +12,12 @@ const QUIET_GIT_COMMANDS = new Set(
     ' ',
   ),
 );
+/** 带了这些参数的 git 命令会打印文件内容：git log -p */
+const GIT_PATCH = /\s-(?:[pu]\b|[UL]|-patch)/;
 /** 第一个参数是搜索词，不是文件 */
 const SEARCH_COMMANDS = new Set(['ack', 'ag', 'egrep', 'fgrep', 'grep', 'rg', 'ugrep']);
+/** 搜索词或文件范围写在这些参数里（-eDB、-g '.env'），那第一个参数就不一定是搜索词了 */
+const SEARCH_FLAGS = /^-(?:\w*[efg]|-(?:file|glob|iglob|include|regexp)$)/;
 const READ_COMMANDS =
   /^(?:awk|base64|bat|cat|cut|diff|head|jq|less|more|nl|od|sed|sort|strings|tac|tail|xxd|yq)$/;
 
@@ -40,19 +44,27 @@ function isSensitiveFile(word: string, isReading: boolean): boolean {
   );
 }
 
+/** 搜索命令的参数里可能是文件的那些 */
+function searchFiles(words: readonly string[]): string[] {
+  const hasPatternFlag = words.some((word) => SEARCH_FLAGS.test(word));
+  return words.filter((word) => !word.startsWith('-')).slice(hasPatternFlag ? 0 : 1);
+}
+
 function doesPrintContent(rawSegment: string): boolean {
   const segment = stripWrappers(rawSegment.replaceAll(NOT_PRINTED, ' '));
   const [first = '', ...rest] = segment.match(WORD) ?? [];
   const command = first.slice(first.lastIndexOf('/') + 1);
   if (
     QUIET_COMMANDS.has(command) ||
-    (command === 'git' && QUIET_GIT_COMMANDS.has(rest[rest[0] === '-C' ? 2 : 0] ?? '')) ||
+    (command === 'git' &&
+      QUIET_GIT_COMMANDS.has(rest[rest[0] === '-C' ? 2 : 0] ?? '') &&
+      !GIT_PATCH.test(segment)) ||
     (command === 'find' && !segment.includes('-exec'))
   ) {
     return false;
   }
   const isSearch = SEARCH_COMMANDS.has(command);
-  const words = isSearch ? rest.filter((word) => !word.startsWith('-')).slice(1) : [first, ...rest];
+  const words = isSearch ? searchFiles(rest) : [first, ...rest];
   const isReading = isSearch || READ_COMMANDS.test(command);
   return words.some((word) => isSensitiveFile(word, isReading));
 }

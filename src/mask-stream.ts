@@ -61,6 +61,8 @@ export class SensitiveFileStream extends MaskStream {
       this.size > MAX_BYTES
         ? HIDDEN
         : redactAssignments(Buffer.concat(this.chunks).toString('utf8'));
+    this.chunks = [];
+    this.size = 0;
     return `${text.trimEnd()}\n[readGator] 命令读了 .env 这类文件，输出里的值都已遮住\n`;
   }
 }
