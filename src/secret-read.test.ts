@@ -39,6 +39,18 @@ const REFUSED = [
   'kubectl get secret/demo --output=yaml',
   'kubectl get configmap,secret -o yaml',
   "kubectl get secret demo -o jsonpath='{.data.a}' | base64 -d",
+  'kubectl diff -f a.secret.yaml',
+  'kubectl get -f a.secret.yaml -o yaml',
+  'kubectl apply --dry-run=client --filename=a.secret.yaml -o yaml',
+  'kubectl get secret demo -o yaml | kubectl apply --dry-run=client -o yaml -f -',
+  'git log -U3 -- a.secret.yaml',
+  'git log -L 1,10:a.secret.yaml',
+  'git log --patch-with-stat -- a.secret.yaml',
+  'timeout 10 kubectl get secret demo -o yaml',
+  'env KUBECONFIG=/tmp/k kubectl get secret demo -o yaml',
+  "rg DB_PWD -g '*.secret.yaml'",
+  "grep -rn DB_PWD --include='*.secret.yaml' .",
+  'grep -rne DB_PWD a.secret.yaml',
 ];
 
 const ALLOWED = [
@@ -82,6 +94,13 @@ const ALLOWED = [
   'cat > note.md <<EOF\ncat a.secret.yaml\nEOF',
   'cat .env',
   'cat a.secret.yaml.example',
+  'grep -rn -e a.secret.yaml deploy/',
+  'rg -t yaml a.secret.yaml deploy/',
+  "rg DB_PWD -g '!*.secret.yaml'",
+  "sed -Ei '' 's/a/b/' a.secret.yaml",
+  'cat a.secret.yaml | kubectl apply -f -',
+  'kubectl get secret demo -o yaml | kubectl create -n b -f -',
+  'timeout 10 git add a.secret.yaml',
   'cat src/secret-read.ts',
 ];
 

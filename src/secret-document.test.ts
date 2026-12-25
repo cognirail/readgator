@@ -182,3 +182,64 @@ void test('diff 里的 Secret：段头、增减号和名字留着', () => {
   const names = ['     A: ', '-    DB=', '+    DB='].map((name) => `${name}${MASKED_VALUE}\n`);
   assert.equal(mask(diff), `@@ -5,2 +5,2 @@ stringData:\n${names.join('')}`);
 });
+
+const NAME = 'metadata:\n  name: a\n';
+const P = PLAIN_PASSWORD;
+const JSON_SECRET = { apiVersion: 'v1', data: { A: P, B: P }, kind: 'Secret' };
+const JSON_MAP = { apiVersion: 'v1', data: { host: 'plain' }, kind: 'ConfigMap' };
+const toJson = (value: unknown): string => `${JSON.stringify(value, undefined, 4)}\n`;
+/** 各种写法；列表里夹一个不该遮的 ConfigMap */
+const WRITINGS: Readonly<Record<string, string>> = {
+  手写: `apiVersion: v1\nkind: Secret\n${NAME}data:\n  A: ${P}\n  B: |\n    x: ${P}\n    ${P}\n`,
+  'kind 在前': `kind: Secret\napiVersion: v1\n${NAME}stringData: # n\n  A: ${P}\n  "b.c": "${P}"\n`,
+  字母序: `apiVersion: v1\ndata:\n  A: ${P}\nstringData:\n  B: ${P}\nkind: Secret\n${NAME}`,
+  列表: `apiVersion: v1\nitems:\n- apiVersion: v1\n  data:\n    A: ${P}\n  kind: Secret\n- apiVersion: v1\n  data:\n    host: plain\n  kind: ConfigMap\n- apiVersion: v1\n  data:\n    B: ${P}\n  kind: Secret\nkind: List\n`,
+  '列表，kind 在前': `kind: List\napiVersion: v1\nitems:\n  - kind: ConfigMap\n    apiVersion: v1\n    data:\n      host: plain\n  - kind: Secret\n    apiVersion: v1\n    data:\n      A: ${P}\n`,
+  JSON: toJson(JSON_SECRET),
+  'JSON，kind 在前': toJson({ kind: 'Secret', apiVersion: 'v1', stringData: { A: P } }),
+  'JSON 列表': toJson({
+    apiVersion: 'v1',
+    items: [JSON_SECRET, JSON_MAP, JSON_SECRET],
+    kind: 'List',
+  }),
+};
+const eachLine = (text: string, change: (line: string, index: number) => string): string =>
+  text
+    .split(/(?<=\n)/)
+    .map((line, index) => change(line, index))
+    .join('');
+const WAYS: Readonly<Record<string, (text: string) => string>> = {
+  原样: (text) => text,
+  缩进: (text) => eachLine(text, (line) => `    ${line}`),
+  'cat -n': (text) => eachLine(text, (line, index) => `${String(index + 1).padStart(6)}\t${line}`),
+  'grep -rn -A': (text) =>
+    eachLine(text, (line, index) => `k8s/a.yaml-${String(index + 1)}-${line}`),
+  新增: (text) => '@@ -0,0 +1,9 @@\n' + eachLine(text, (line) => `+${line}`),
+  删除: (text) => '@@ -1,9 +0,0 @@\n' + eachLine(text, (line) => `-${line}`),
+  '删除，没有段头': (text) => eachLine(text, (line) => `-${line}`),
+  改值: (text) =>
+    '@@ -1,9 +1,9 @@\n' +
+    eachLine(text, (line) => (line.includes(P) ? `-${line}+${line}` : ` ${line}`)),
+};
+
+void test('每种写法、每种读法、从任何一行断开再到，值都不漏；夹在中间的 ConfigMap 不动', () => {
+  for (const [writing, source] of Object.entries(WRITINGS)) {
+    for (const [way, change] of Object.entries(WAYS)) {
+      const text = change(source);
+      const lines = text.split(/(?<=\n)/);
+      for (const cut of lines.keys()) {
+        const stream = new SecretDocumentMask();
+        const before = stream.push(lines.slice(0, cut).join('')) + stream.flush();
+        const masked = before + stream.push(lines.slice(cut).join('')) + stream.flush();
+        assert.ok(!masked.includes(P), `${writing} / ${way} / 第 ${String(cut)} 行\n${masked}`);
+      }
+      assert.equal(mask(text).includes('plain'), source.includes('plain'), `${writing} / ${way}`);
+    }
+  }
+});
+
+void test('diff 分成几段：后面几段里还是这份 Secret', () => {
+  const first = `@@ -1,5 +1,5 @@\n apiVersion: v1\n items:\n - apiVersion: v1\n   kind: Secret\n   metadata:\n+    name: b\n`;
+  const masked = mask(`${first}@@ -18,2 +18,2 @@ items:\n     k: ${P}\n+    p: ${P}\n`);
+  assert.ok(!masked.includes(P), masked);
+});

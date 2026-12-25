@@ -18,20 +18,30 @@ const READERS = new Set(
 const SEARCHERS = /^(?:egrep|fgrep|grep|rg)$/;
 /** 只出数量、有没有、文件名 */
 const QUIET_SEARCH = /^--(?:count|count-matches|files-with-matches|files-without-match|quiet)$/;
-/** 搜索词写在选项里，后面的都是文件 */
-const PATTERN_OPTION = /^(?:-e|--regexp|-f|--file)/;
+/** 搜索词写在选项里，其余的都是文件 */
+const PATTERN_OPTION = /^(?:-e|-[A-Za-z]*[ef]$|--(?:regexp|file)(?:=|$))/;
+/** 后一个词是搜索词或文件类型，不是文件 */
+const VALUE_OPTION = /^(?:-[A-Za-z]*[eft]|--(?:regexp|file|type))$/;
+/** 限定搜哪些文件；! 开头的是排除 */
+const GLOB_OPTION = /^(?:-g|--(?:include|i?glob))$/;
+const GLOB = /^(?:-g|--(?:include|i?glob)=)(?!!)(.+)$/;
 /** 这些命令带上这个选项就不打印内容 */
+const IN_PLACE = /^(?:-[A-Za-z]*i|--in-?place)/;
 const QUIET_OPTIONS: Readonly<Record<string, RegExp>> = {
   diff: /^(?:-q|--brief)$/,
-  sed: /^(?:-i|--in-place)/,
+  sed: IN_PLACE,
   sort: /^(?:-o|--output)/,
-  yq: /^(?:-i|--inplace)/,
+  yq: IN_PLACE,
 };
 const GIT_PRINTERS = new Set(['blame', 'cat-file', 'diff', 'grep', 'log', 'show']);
-const GIT_PATCH = /^(?:-p|-u|--patch)$/;
+const GIT_PATCH = /^(?:-p|-u|-U\d*|-L.*|--patch(?:-with-\w+)?|--unified(?:=.*)?)$/;
 /** 只出文件名、行数或提交信息；-e、-t 是 cat-file 的 */
 const GIT_SUMMARY =
   /^(?:-s|-e|-t|--(?:check|name-only|name-status|no-patch|numstat|quiet|shortstat|stat|summary)\b)/;
+/** 写在命令前面的 */
+const WRAPPERS = new Set('command do else env gtimeout nohup sudo then time timeout'.split(' '));
+/** 它们带的选项、变量和时长 */
+const WRAPPER_ARGUMENT = /^(?:\w+=.*|-.*|[\d.]+[smhd]?)$/;
 /** 管道接到这些命令就不会打印内容 */
 const SINKS = /^(?:md5|md5sum|pbcopy|sha256sum|shasum|wc)$/;
 const TO_FILE = /(?:(?<![\d&>])1?|&)>{1,2}\|?\s*(?!&)\S/;
@@ -50,8 +60,20 @@ function isQuietSearch(words: readonly string[]): boolean {
 
 /** 搜索命令读的文件：去掉选项、-C 3 这类数字和搜索词 */
 function findSearchedFiles(words: readonly string[]): string[] {
-  const names = words.filter((word) => !/^(?:-.*|\d+)$/.test(word));
-  return words.some((word) => PATTERN_OPTION.test(word)) ? names : names.slice(1);
+  const globs: string[] = [];
+  const names: string[] = [];
+  for (const [index, word] of words.entries()) {
+    const previous = words[index - 1] ?? '';
+    if (GLOB_OPTION.test(previous)) {
+      globs.push(word.startsWith('!') ? '' : word);
+    } else if (word.startsWith('-')) {
+      globs.push(GLOB.exec(word)?.[1] ?? '');
+    } else if (!VALUE_OPTION.test(previous) && !/^\d+$/.test(word)) {
+      names.push(word);
+    }
+  }
+  const hasPattern = words.some((word) => PATTERN_OPTION.test(word));
+  return [...globs, ...names.slice(hasPattern ? 0 : 1)];
 }
 
 function doesGitPrint(words: readonly string[]): boolean {
@@ -66,23 +88,26 @@ function doesGitPrint(words: readonly string[]): boolean {
   return from !== -1 && rest.some((word) => isSecretFile(word)) && (hasPatch || !isSummary);
 }
 
-function doesKubectlPrint(words: readonly string[]): boolean {
-  const from = words.indexOf('get');
-  const rest = words.slice(from + 1);
-  const isSecret = rest.some((word) =>
-    /^(?:[\w.,]+,)?secrets?(?:\.v1\.?)?(?:[/,].*)?$/i.test(word),
-  );
-  const hasContent = rest.some(
+/** -o yaml 这类，输出里有内容 */
+function hasKubectlContent(words: readonly string[]): boolean {
+  return words.some(
     (word, index) =>
       (/^(?:-o|--output)/.test(word) && KUBECTL_CONTENT.test(word)) ||
-      (/^(?:-o|--output)$/.test(rest[index - 1] ?? '') && KUBECTL_CONTENT.test(word)),
+      (/^(?:-o|--output)$/.test(words[index - 1] ?? '') && KUBECTL_CONTENT.test(word)),
   );
-  return from !== -1 && isSecret && hasContent;
+}
+
+function doesKubectlPrint(words: readonly string[]): boolean {
+  const hasFile = words.some((word) => isSecretFile(word.replace(/^(?:-f|--filename)=?/, '')));
+  const isSecret =
+    words.includes('get') &&
+    words.some((word) => /^(?:[\w.,]+,)?secrets?(?:\.v1\.?)?(?:[/,].*)?$/i.test(word));
+  return (hasFile && words.includes('diff')) || ((hasFile || isSecret) && hasKubectlContent(words));
 }
 
 function doesStagePrint(stage: string): boolean {
   const words = splitWords(stage).map((word) => unquote(word));
-  const from = words.findIndex((word) => !/^(?:sudo|command|time|then|do|else|\w+=.*)$/.test(word));
+  const from = words.findIndex((word) => !WRAPPERS.has(word) && !WRAPPER_ARGUMENT.test(word));
   const [first = '', ...rest] = words.slice(Math.max(from, 0));
   const command = first.slice(first.lastIndexOf('/') + 1);
   if (command === 'kubectl') {
@@ -106,7 +131,9 @@ function doesPipelinePrint(pipeline: string): boolean {
   const isSink =
     SINKS.test(sink) ||
     (SEARCHERS.test(sink) && isQuietSearch(rest)) ||
-    (sink === 'kubectl' && rest.includes('apply'));
+    (sink === 'kubectl' &&
+      rest.some((word) => /^(?:apply|create|replace)$/.test(word)) &&
+      !hasKubectlContent(rest));
   return !TO_FILE.test(last) && !isSink && stages.some((stage) => doesStagePrint(stage));
 }
 
