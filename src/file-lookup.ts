@@ -6,16 +6,21 @@ import path from 'node:path';
 /** 找到就返回绝对路径。只认普通文件：读 /dev/tty 会一直等 */
 export type FileLookup = (name: string) => string | undefined;
 
-/** cd 目录，或 git、make、pnpm 的 -C 目录 */
-const DIRECTORY = /(?<![^\s;&|(])(cd|-C)\s+("[^"]*"|'[^']*'|[^\s;&|()]+)/g;
+/** cd、pushd 后面的参数，或 git、make、pnpm 的 -C 后面的参数 */
+const DIRECTORY = /(?<![^\s;&|(])(cd|pushd|-C)(?![\w-])([^\n;&|()]*)/g;
 
 export function unquote(value: string): string {
-  return value.replaceAll(/["']/g, '');
+  return value.replaceAll(/["'\\]/g, '');
 }
 
-/** Claude Code 把每条命令写成 eval '…'，里面的单引号写成 '"'"'；还原成原来的命令 */
+/** 命令的参数，引号已去掉 */
+export function splitWords(text: string): string[] {
+  return (text.match(/"[^"]*"|'[^']*'|(?:\\.|[^\s()<>\\])+/g) ?? []).map((word) => unquote(word));
+}
+
+/** Claude Code 把每条命令写成 eval '…' && pwd -P >| 临时文件，里面的单引号写成 '"'"'；还原成原来的命令 */
 export function unwrapEval(command: string): string {
-  const quoted = /\beval '((?:[^']|'"'"')*)'/.exec(command)?.[1];
+  const quoted = /\beval '((?:[^']|'"'"')*)'(?: < \/dev\/null)? && pwd -P >\|/.exec(command)?.[1];
   return quoted === undefined ? command : quoted.replaceAll(`'"'"'`, "'");
 }
 
@@ -34,10 +39,12 @@ function findDirectories(command: string): string[] {
   const directories = [process.cwd()];
   let current = process.cwd();
   const matches = unwrapEval(command).matchAll(DIRECTORY).take(MAX_DIRECTORIES);
-  for (const [, option, name = ''] of matches) {
-    const directory = resolveFrom(current, unquote(name));
+  for (const [, option, rest = ''] of matches) {
+    // 只写 cd 是回到主目录
+    const name = splitWords(rest).find((word) => !word.startsWith('-')) ?? '~';
+    const directory = resolveFrom(current, name);
     directories.push(directory);
-    current = option === 'cd' ? directory : current;
+    current = option === '-C' ? current : directory;
   }
   return directories;
 }

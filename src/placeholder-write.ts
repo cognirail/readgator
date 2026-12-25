@@ -1,7 +1,7 @@
 // 拦下把占位符写进文件的调用：写进去会盖掉真正的值。
 import { readFileSync, statSync } from 'node:fs';
 
-import { createFileLookup, unquote, unwrapEval } from './file-lookup.ts';
+import { createFileLookup, splitWords, unquote, unwrapEval } from './file-lookup.ts';
 import { findPlaceholders, findSecrets, isSensitivePath } from './gator-rules/index.ts';
 import { COMMAND_KEYS, PATH_KEYS, pickStrings, type ToolInput } from './tool-result.ts';
 
@@ -15,25 +15,29 @@ const PATCH_START = '*** Begin Patch';
 const PATCH_FILE = /^\*\*\* (?:Add|Update) File: (.+)$/gm;
 const PATCH_NEW_LINE = /^\+.*$/gm;
 
-/** 命令里的重定向目标；带文件参数的命令由 findTargets 收集 */
+/** 命令里的重定向目标 */
 const REDIRECTION = /(?<![-=<>])>{1,2}\|?\s*("[^"]*"|'[^']*'|[^\s&|;()<>]+)/g;
 /** 会写文件的命令，和它后面到分号、管道为止的参数；引号里的分号不算结束 */
 const WRITE_COMMAND = /\b(tee|g?sed|mv|cp)\s((?:"[^"]*"|'[^']*'|[^;&|\n"'])*)/g;
 const IN_PLACE = /^(?:-\w*i|--in-place)/;
 
-/** tee 与 sed -i 的全部参数、mv 与 cp 的最后一个参数，都可能是要写的文件 */
-function findTargets(command: string): string[] {
-  return command
-    .matchAll(WRITE_COMMAND)
-    .flatMap(([, name = '', rest = '']) => {
-      const words = rest.match(/"[^"]*"|'[^']*'|[^\s()<>]+/g) ?? [];
-      const files = words.filter((word) => !word.startsWith('-'));
-      if (name.endsWith('sed')) {
-        return words.some((word) => IN_PLACE.test(word)) ? files : [];
+/** 重定向的目标、tee 与 sed -i 的全部参数；mv 与 cp 搬的是前面写出的文件时，还有它们的最后一个参数 */
+function findTargets(command: string): Set<string> {
+  // 去掉转义的引号和续行，剩下的引号才成对
+  const plain = command.replaceAll(/\\[\\"\n]/g, '');
+  const targets = new Set(plain.matchAll(REDIRECTION).map(([, target = '']) => unquote(target)));
+  for (const [, name = '', rest = ''] of plain.matchAll(WRITE_COMMAND)) {
+    const words = splitWords(rest);
+    const files = words.filter((word) => !word.startsWith('-'));
+    if (name === 'tee' || words.some((word) => name.endsWith('sed') && IN_PLACE.test(word))) {
+      for (const file of files) {
+        targets.add(file);
       }
-      return name === 'tee' ? files : files.slice(-1);
-    })
-    .toArray();
+    } else if (/^(?:mv|cp)$/.test(name) && files.slice(0, -1).some((file) => targets.has(file))) {
+      targets.add(files.at(-1) ?? '');
+    }
+  }
+  return targets;
 }
 
 interface Write {
@@ -61,11 +65,7 @@ function toPatchWrites(patch: string): Write[] {
 /** Claude Code 会在每条命令后面接一段 pwd，把当前目录写进它自己的临时文件，不算 */
 function toCommandWrite(command: string): Write | undefined {
   const text = unwrapEval(command).replace(/pwd -P >\|.*$/s, '');
-  const targets = text
-    .matchAll(REDIRECTION)
-    .map((match) => match[1] ?? '')
-    .toArray();
-  const paths = [...targets, ...findTargets(text)].map((path) => unquote(path));
+  const paths = [...findTargets(text)];
   return paths.length === 0 ? undefined : { text, paths, kind: 'command' };
 }
 

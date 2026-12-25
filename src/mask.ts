@@ -1,4 +1,5 @@
 // 遮盖一段文本，或遮盖工具结果里的每个字符串并保持结构不变。
+import nodePath from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 
 import type { FileLookup } from './file-lookup.ts';
@@ -48,6 +49,24 @@ interface Hit {
   readonly toFile: FileLookup;
 }
 
+/** 没有行号时，看着像搜索结果、其实不是的 */
+function isMessage(path: string, separator: string, content: string): boolean {
+  if (separator === '-') {
+    // 文件名还没完：.env-example has default PORT=3000。.env 里的行不是赋值就是注释
+    return nodePath.basename(path).includes('.env') && /^\w/.test(content) && !isEquals(content);
+  }
+  return /^\w+$/.test(path)
+    ? /^ \S/.test(content) // credentials: include
+    : /^ [A-Z][a-z]+ [a-z]/.test(content); // secrets.json: Unexpected token
+}
+
+function isAssignment(path: string, separator: string, content: string): boolean {
+  // 文件名里本来就常有 -，后面又常跟冒号：credential-helper: command not found
+  const canBeColon =
+    separator === ':' || nodePath.basename(path).includes('.') || /^\s/.test(content);
+  return isEquals(content) || (canBeColon && isColon(content));
+}
+
 /** 有行号就够确定；没有行号时，这个文件要在磁盘上，找不到的只认写成赋值的行 */
 function isHit(path: string, { separator, content, toFile }: Hit): boolean {
   if (!isSensitivePath(path)) {
@@ -56,11 +75,10 @@ function isHit(path: string, { separator, content, toFile }: Hit): boolean {
   if (separator.length > 1) {
     return isPathLike(path);
   }
-  // 文件名里本来就常有 -，后面又常跟冒号：credential-helper: command not found
-  const isAssignment = isEquals(content) || (separator === ':' && isColon(content));
-  // 「secrets.json: Unexpected token」是报错；文件里缩进的行至少有两个空格，或写成赋值
-  const isMessage = separator === ':' && /^ \S/.test(content);
-  return (isAssignment && isPathLike(path)) || (!isMessage && toFile(path) !== undefined);
+  return (
+    !isMessage(path, separator, content) &&
+    ((isPathLike(path) && isAssignment(path, separator, content)) || toFile(path) !== undefined)
+  );
 }
 
 /** 内容从哪里开始；不是来自 .env 这类文件的搜索结果就返回 undefined */

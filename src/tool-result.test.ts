@@ -76,6 +76,7 @@ void test('没有行号的敏感文件搜索结果也遮住值', () => {
     `credentials:aws_secret_access_key = ${PLAIN_PASSWORD}`,
     `my app/.env:DB_PASSWORD=${PLAIN_PASSWORD}`,
     `.env-local:DB_PASSWORD=${PLAIN_PASSWORD}`,
+    `secrets.yaml-  password: ${PLAIN_PASSWORD}`,
   ];
   const masked = maskToolResult({}, lines.join('\n')) as string;
   assert.equal(
@@ -88,6 +89,7 @@ void test('没有行号的敏感文件搜索结果也遮住值', () => {
       `credentials:aws_secret_access_key = ${MASKED_VALUE}`,
       `my app/.env:DB_PASSWORD=${MASKED_VALUE}`,
       `.env-local:DB_PASSWORD=${MASKED_VALUE}`,
+      `secrets.yaml-  password: ${MASKED_VALUE}`,
     ].join('\n'),
   );
 });
@@ -107,6 +109,10 @@ void test('磁盘上有这个敏感文件时，没有行号的行不管写成什
     ['.m2/settings.xml', `-      <password>${PLAIN_PASSWORD}</password>`],
     ['kubeconfig', `:    password: ${PLAIN_PASSWORD}`],
     ['secrets', `:  password: ${PLAIN_PASSWORD}`],
+    ['.netrc', `: password ${PLAIN_PASSWORD}`],
+    ['secrets.json', `: "db.password": "${PLAIN_PASSWORD}"`],
+    ['secrets.yaml', `: - password: ${PLAIN_PASSWORD}`],
+    ['.env', `: # DB_PASSWORD=${PLAIN_PASSWORD}`],
   ] as const;
   for (const [name, rest] of lines) {
     writeFileSync(path.join(directory, name), '');
@@ -115,8 +121,40 @@ void test('磁盘上有这个敏感文件时，没有行号的行不管写成什
     assert.ok(!masked.includes(PLAIN_PASSWORD), masked);
     assert.ok(masked.startsWith(name + rest.slice(0, 1)), masked);
   }
-  const message = 'secrets.json: Unexpected token } in JSON at position 42';
-  assert.equal(maskToolResult({ command: `cd ${directory}; node a.js` }, message), message);
+  const messages = [
+    'secrets.json: Unexpected token } in JSON at position 42',
+    '.env: No such file or directory',
+    '.env-example has default PORT=3000',
+    '.env-check failed: host=localhost',
+    '.env-docs/README.md: title: Setup Guide',
+  ].join('\n');
+  assert.equal(maskToolResult({ command: `cd ${directory}; node a.js` }, messages), messages);
+});
+
+void test('切换目录的各种写法都认得', () => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'readgator-'));
+  mkdirSync(path.join(directory, 'my app'));
+  for (const file of ['.npmrc', 'my app/.npmrc']) {
+    writeFileSync(path.join(directory, file), '');
+  }
+  const line = `.npmrc://registry.npmjs.org/:_authToken=${PLAIN_PASSWORD}`;
+  const commands = [
+    `cd -P ${directory} && rg x`,
+    `cd -- ${directory} && rg x`,
+    `pushd ${directory} && rg x`,
+    `git -C ${directory} grep x`,
+    String.raw`cd ${directory}/my\ app && rg x`,
+    `cd "${directory}/my app" && rg x`,
+  ];
+  for (const command of commands) {
+    const masked = maskToolResult({ command }, line) as string;
+    assert.ok(!masked.includes(PLAIN_PASSWORD), command);
+  }
+  const home = process.env.HOME;
+  process.env.HOME = directory;
+  const masked = maskToolResult({ command: 'cd && rg x' }, line) as string;
+  process.env.HOME = home;
+  assert.ok(!masked.includes(PLAIN_PASSWORD), 'cd');
 });
 
 void test('看起来像分隔符、但不是敏感文件搜索结果的行不变', () => {
@@ -152,6 +190,10 @@ void test('看起来像分隔符、但不是敏感文件搜索结果的行不变
     'secret-manager: failed to connect to vault',
     'bin/credential-helper: command not found',
     'credentials-provider: Token expired',
+    'credentials: error: permission denied',
+    'credentials: mode=read-only',
+    'secrets: status: ok',
+    'kubeconfig: context: dev-cluster',
   ].join('\n');
   assert.equal(maskToolResult({}, text), text);
 });
