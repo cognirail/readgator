@@ -6,8 +6,8 @@ import { pipeline } from 'node:stream/promises';
 
 import { createFileLookup } from './file-lookup.ts';
 import { SecretStream, SensitiveFileStream } from './mask-stream.ts';
-import { findPlaceholderWrite } from './placeholder-write.ts';
 import { ReadLog, saveRead } from './read-log.ts';
+import { findRefusal } from './secret-read.ts';
 import { doesPrintSensitiveFile } from './sensitive-command.ts';
 
 const EXIT_CODE_FD = 3;
@@ -23,7 +23,7 @@ function isSameTarget(): boolean {
 }
 
 const requested = process.argv[2] ?? '';
-const refusal = findPlaceholderWrite('Bash', { command: requested });
+const refusal = findRefusal('Bash', { command: requested });
 if (refusal !== undefined) {
   process.stderr.write(`${refusal}\n`);
 }

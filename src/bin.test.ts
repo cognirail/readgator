@@ -14,6 +14,10 @@ const BIN = path.join(import.meta.dirname, '../bin');
 const directory = mkdtempSync(path.join(tmpdir(), 'readgator-'));
 writeFileSync(path.join(directory, 'token.txt'), `before\nGH=${FAKE_TOKEN}\nafter\n`);
 writeFileSync(path.join(directory, '.env'), `PORT=3000\nDB=${PLAIN_PASSWORD}\n`);
+writeFileSync(
+  path.join(directory, 'app.secret.yaml'),
+  `apiVersion: v1\ndata:\n  DB: ${PLAIN_PASSWORD}\nkind: Secret\n`,
+);
 
 /** 一启动就失败的 node */
 const brokenPath = mkdtempSync(path.join(tmpdir(), 'readgator-node-'));
@@ -76,6 +80,23 @@ void test('命令要把占位符写进文件时不执行', () => {
   assert.ok(readFileSync(path.join(directory, '.env'), 'utf8').includes(PLAIN_PASSWORD));
 });
 
+void test('写明要打印 Kubernetes Secret 的命令不执行', () => {
+  const read = `touch ran; cat app.secret.yaml`;
+  // Claude Code 实际传来的样子
+  for (const command of [read, `eval '${read}' < /dev/null && pwd -P >| /dev/null`]) {
+    const { status, stdout, stderr } = runShell(command);
+    assert.deepEqual({ status, stdout }, { status: 1, stdout: '' });
+    assert.match(stderr, /已拒绝/);
+  }
+  assert.throws(() => readFileSync(path.join(directory, 'ran')));
+});
+
+void test('命令里看不出读的是 Kubernetes Secret 时，值照样遮住', () => {
+  const masked = `apiVersion: ${MASKED_VALUE}\ndata:\n  DB: ${MASKED_VALUE}\nkind: ${MASKED_VALUE}\n`;
+  assert.equal(runShell('f=$(ls app.*); cat "$f"; echo done').stdout, `${masked}done\n`);
+  assert.ok(!runShell('f=$(ls app.*); (sleep 0.2; cat "$f") &').stdout.includes(PLAIN_PASSWORD));
+});
+
 void test('被信号终止时退出码是 128 + 信号编号', () => {
   assert.equal(runShell('kill -9 $$').status, 137);
 });
@@ -93,6 +114,22 @@ void test('后台进程不让命令卡住，它之后的输出仍然遮住', asy
   assert.equal(readFileSync(file, 'utf8'), 'now\n');
   await sleep(3000);
   assert.equal(readFileSync(file, 'utf8'), `now\nbefore\nGH=${MASKED_TOKEN}\nafter\n`);
+});
+
+void test('后台进程分几次输出一份 Secret：后到的值照样遮', async () => {
+  const file = path.join(directory, 'slow-secret.txt');
+  const output = openSync(file, 'w');
+  const script =
+    '(echo "kind: Secret"; echo "data:"; sleep 1; echo "  DB: slow-value"; sleep 1; echo "  API: late-value") & true';
+  spawnSync(path.join(BIN, 'claude-shell'), [script], {
+    cwd: directory,
+    env: baseEnv,
+    stdio: ['ignore', output, output],
+  });
+  await sleep(3500);
+  const text = readFileSync(file, 'utf8');
+  assert.ok(text.includes('DB:') && text.includes('API:'));
+  assert.ok(!text.includes('slow-value') && !text.includes('late-value'));
 });
 
 void test('hook 与 MCP 的启动命令原样执行；带 Bash 调用特征的仍然遮', () => {
@@ -181,6 +218,20 @@ void test('把占位符写进文件的调用被拒绝', () => {
   };
   for (const agent of ['claude', 'codex']) {
     assert.match(JSON.stringify(runHook(agent, event).output), /"permissionDecision":"deny"/);
+  }
+});
+
+void test('读 Kubernetes Secret 的调用被拒绝', () => {
+  const deny = /"(?:permissionDecision|decision)":"deny"/;
+  const command = 'cat a.secret.yaml';
+  const calls = [
+    ['claude', { tool_name: 'Read', tool_input: { file_path: '/a/a.secret.yaml' } }],
+    ['codex', { tool_name: 'Bash', tool_input: { command } }],
+    ['agy', { toolCall: { name: 'run_command', args: { CommandLine: command } } }],
+  ] as const;
+  for (const [agent, call] of calls) {
+    const event = { ...call, hook_event_name: 'PreToolUse', hookEventName: 'PreToolUse' };
+    assert.match(JSON.stringify(runHook(agent, event, {}, 'before').output), deny, agent);
   }
 });
 

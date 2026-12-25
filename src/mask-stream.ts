@@ -4,7 +4,7 @@ import { StringDecoder } from 'node:string_decoder';
 
 import type { FileLookup } from './file-lookup.ts';
 import { redactAssignments, Redactor, type RedactResult } from './gator-rules/index.ts';
-import { createLinesMask, HIDDEN } from './mask.ts';
+import { HIDDEN, LinesMask } from './mask.ts';
 
 export abstract class MaskStream extends Transform {
   /** 取走攒着还没放出的内容（已遮盖） */
@@ -20,20 +20,22 @@ export class SecretStream extends MaskStream {
   private readonly decoder = new StringDecoder('utf8');
   private readonly redactor = new Redactor();
   private isHidden = false;
-  private readonly maskLines: (text: string) => string;
+  private readonly lines: LinesMask;
 
   constructor(toFile: FileLookup) {
     super();
-    this.maskLines = createLinesMask(toFile);
+    this.lines = new LinesMask(toFile);
   }
 
   private toOutput(result: RedactResult): string {
     if (result.complete) {
-      return this.maskLines(result.text);
+      return this.lines.push(result.text);
     }
     const isFirst = !this.isHidden;
     this.isHidden = true;
-    return isFirst ? `${HIDDEN}\n[readGator] 从这里起的输出没有查完，已隐藏\n` : '';
+    return isFirst
+      ? `${this.lines.flush()}${HIDDEN}\n[readGator] 从这里起的输出没有查完，已隐藏\n`
+      : '';
   }
 
   override _transform(chunk: Buffer, _encoding: BufferEncoding, done: TransformCallback): void {
@@ -43,7 +45,7 @@ export class SecretStream extends MaskStream {
 
   override takePending(): string {
     const last = this.redactor.push(this.decoder.end());
-    return this.toOutput(last) + this.toOutput(this.redactor.end());
+    return this.toOutput(last) + this.toOutput(this.redactor.end()) + this.lines.flush();
   }
 }
 

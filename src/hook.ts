@@ -2,8 +2,8 @@
 // 出错时不在这里兜底：退出码非 0，由外层 bin/hook 拒绝这次调用，或输出「已隐藏」。
 import { existsSync, readFileSync } from 'node:fs';
 
-import { findPlaceholderWrite } from './placeholder-write.ts';
 import { recordToolResult } from './read-log.ts';
+import { findRefusal } from './secret-read.ts';
 import { maskToolResult, type ToolInput } from './tool-result.ts';
 
 const agent = process.argv[2] ?? '';
@@ -22,8 +22,8 @@ function isSame(left: unknown, right: unknown): boolean {
   return JSON.stringify(left) === JSON.stringify(right);
 }
 
-function denyWrite(event: Json): Json {
-  const reason = findPlaceholderWrite(String(event.tool_name), toObject(event.tool_input));
+function denyCall(event: Json): Json {
+  const reason = findRefusal(String(event.tool_name), toObject(event.tool_input));
   return reason === undefined
     ? {}
     : {
@@ -44,7 +44,7 @@ function mask(tool: unknown, input: ToolInput, result: unknown): unknown {
 
 function decideClaude(event: Json): Json {
   if (event.hook_event_name === 'PreToolUse') {
-    return denyWrite(event);
+    return denyCall(event);
   }
   const masked = mask(event.tool_name, toObject(event.tool_input), event.tool_response);
   return isSame(masked, event.tool_response)
@@ -54,7 +54,7 @@ function decideClaude(event: Json): Json {
 
 function decideCodex(event: Json): Json {
   if (event.hook_event_name === 'PreToolUse') {
-    return denyWrite(event);
+    return denyCall(event);
   }
   const masked = mask(event.tool_name, toObject(event.tool_input), event.tool_response);
   return isSame(masked, event.tool_response) ? {} : { decision: 'block', reason: toText(masked) };
@@ -64,7 +64,7 @@ function decideAgy(event: Json): Json {
   const { name, args } = toObject(event.toolCall);
   const input = toObject(args);
   if (event.hookEventName === 'PreToolUse') {
-    const reason = findPlaceholderWrite(String(name), input);
+    const reason = findRefusal(String(name), input);
     return reason === undefined ? {} : { decision: 'deny', reason };
   }
   const masked = mask(name, input, event.result);

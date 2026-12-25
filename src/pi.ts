@@ -1,6 +1,6 @@
-// Pi 扩展：遮盖工具结果，拦下把占位符写进文件的调用。
-import { findPlaceholderWrite } from './placeholder-write.ts';
+// Pi 扩展：遮盖工具结果，拦下把占位符写进文件、把 Kubernetes Secret 打印出来的调用。
 import { recordToolResult } from './read-log.ts';
+import { findRefusal } from './secret-read.ts';
 import { maskToolResult } from './tool-result.ts';
 
 interface ToolCall {
@@ -20,7 +20,7 @@ interface Pi {
 
 export default function readGator(pi: Pi): void {
   pi.on('tool_call', ({ toolName, input }) => {
-    const reason = findPlaceholderWrite(toolName, input);
+    const reason = findRefusal(toolName, input);
     return reason === undefined ? undefined : { block: true, reason };
   });
   pi.on('tool_result', ({ toolName, input, content, structuredContent }) => {

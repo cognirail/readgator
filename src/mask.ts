@@ -11,6 +11,7 @@ import {
   redact,
   redactAssignments,
 } from './gator-rules/index.ts';
+import { SecretDocumentMask } from './secret-document.ts';
 
 /** 没查完或出错时代替整段内容 */
 export const HIDDEN = placeholderFor(HIDDEN_RULE_ID);
@@ -106,14 +107,28 @@ function maskLine(line: string, diff: DiffReader, toFile: FileLookup): string {
   return from === undefined ? line : plain.slice(0, from) + redactAssignments(plain.slice(from));
 }
 
-/** 搜索结果与 diff 里来自 .env 这类文件的行，值全部遮住。一份输出用同一个：diff 的文件名和内容可能分几次到 */
-export function createLinesMask(toFile: FileLookup): (text: string) => string {
-  const diff = new DiffReader();
-  return (text) =>
-    text
-      .split('\n')
-      .map((line) => maskLine(line, diff, toFile))
-      .join('\n');
+/**
+ * 搜索结果与 diff 里来自 .env 这类文件的行、内容是 Kubernetes Secret 的部分，值全部遮住。
+ * 一份输出用同一个：diff 的文件名和内容、Secret 的各行可能分几次到。
+ */
+export class LinesMask {
+  private readonly diff = new DiffReader();
+  private readonly documents = new SecretDocumentMask();
+  private readonly toFile: FileLookup;
+
+  constructor(toFile: FileLookup) {
+    this.toFile = toFile;
+  }
+
+  push(text: string): string {
+    const lines = text.split('\n').map((line) => maskLine(line, this.diff, this.toFile));
+    return this.documents.push(lines.join('\n'));
+  }
+
+  /** 取走攒着还没放出的 */
+  flush(): string {
+    return this.documents.flush();
+  }
 }
 
 export function maskText(text: string, isSensitiveSource: boolean, toFile: FileLookup): string {
@@ -121,7 +136,11 @@ export function maskText(text: string, isSensitiveSource: boolean, toFile: FileL
     return redactAssignments(text);
   }
   const result = redact(text);
-  return result.complete ? createLinesMask(toFile)(result.text) : HIDDEN;
+  if (!result.complete) {
+    return HIDDEN;
+  }
+  const lines = new LinesMask(toFile);
+  return lines.push(result.text) + lines.flush();
 }
 
 /** 描述结构的字段：改了会让 agent 认不出这个结果，从而退回原文 */
