@@ -22,13 +22,15 @@ const SENSITIVE_PATHS: readonly RegExp[] = [
   /(?:^|\/)(?:\.docker\/config\.json|\.mc\/config\.json|\.azure\/accessTokens\.json|\.s3cfg|\.boto|\.?rclone\.conf)$/i,
   /(?:^|\/)(?:application_default_credentials\.json|credentials\.tfrc\.json|\.terraformrc)$/i,
   /(?:^|\/)\.kube\/config$|(?:^|[/.])kubeconfig$/i,
-  /\.tfvars(?:\.json)?$|\.tfstate(?:\.backup)?$/i,
+  /\.tfvars(?:\.json)?$|\.tfstate$/i,
 ];
 
+/** 备份和原文件一样含密码：app.secret.yaml_bak、secrets.json.old、credentials.json~ */
+const BACKUP_SUFFIX = /(?:[._-](?:bak|backup|old|orig)[\d._-]*|~)$/i;
 const EXAMPLE_FILE = /\.(?:example|sample|template|dist|defaults)$/i;
 
 export function isSensitivePath(path: string): boolean {
-  const normalized = path.replaceAll('\\', '/');
+  const normalized = path.replaceAll('\\', '/').replace(BACKUP_SUFFIX, '');
   return (
     !EXAMPLE_FILE.test(normalized) && SENSITIVE_PATHS.some((pattern) => pattern.test(normalized))
   );

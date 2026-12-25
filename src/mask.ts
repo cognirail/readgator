@@ -2,6 +2,7 @@
 import nodePath from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 
+import { DiffReader } from './diff-reader.ts';
 import type { FileLookup } from './file-lookup.ts';
 import {
   HIDDEN_RULE_ID,
@@ -98,19 +99,21 @@ function findHitContent(line: string, toFile: FileLookup): number | undefined {
   return undefined;
 }
 
-function maskSearchHit(line: string, toFile: FileLookup): string {
+function maskLine(line: string, diff: DiffReader, toFile: FileLookup): string {
   // --color=always 会在路径与行号之间插颜色码
   const plain = line.includes('\u{1B}') ? stripVTControlCharacters(line) : line;
-  const from = findHitContent(plain, toFile);
+  const from = diff.next(plain) ?? findHitContent(plain, toFile);
   return from === undefined ? line : plain.slice(0, from) + redactAssignments(plain.slice(from));
 }
 
-/** 搜索结果里来自 .env 这类文件的行，值全部遮住 */
-export function maskSearchHits(text: string, toFile: FileLookup): string {
-  return text
-    .split('\n')
-    .map((line) => maskSearchHit(line, toFile))
-    .join('\n');
+/** 搜索结果与 diff 里来自 .env 这类文件的行，值全部遮住。一份输出用同一个：diff 的文件名和内容可能分几次到 */
+export function createLinesMask(toFile: FileLookup): (text: string) => string {
+  const diff = new DiffReader();
+  return (text) =>
+    text
+      .split('\n')
+      .map((line) => maskLine(line, diff, toFile))
+      .join('\n');
 }
 
 export function maskText(text: string, isSensitiveSource: boolean, toFile: FileLookup): string {
@@ -118,7 +121,7 @@ export function maskText(text: string, isSensitiveSource: boolean, toFile: FileL
     return redactAssignments(text);
   }
   const result = redact(text);
-  return result.complete ? maskSearchHits(result.text, toFile) : HIDDEN;
+  return result.complete ? createLinesMask(toFile)(result.text) : HIDDEN;
 }
 
 /** 描述结构的字段：改了会让 agent 认不出这个结果，从而退回原文 */

@@ -4,7 +4,7 @@ import { StringDecoder } from 'node:string_decoder';
 
 import type { FileLookup } from './file-lookup.ts';
 import { redactAssignments, Redactor, type RedactResult } from './gator-rules/index.ts';
-import { HIDDEN, maskSearchHits } from './mask.ts';
+import { createLinesMask, HIDDEN } from './mask.ts';
 
 export abstract class MaskStream extends Transform {
   /** 取走攒着还没放出的内容（已遮盖） */
@@ -20,16 +20,16 @@ export class SecretStream extends MaskStream {
   private readonly decoder = new StringDecoder('utf8');
   private readonly redactor = new Redactor();
   private isHidden = false;
-  private readonly toFile: FileLookup;
+  private readonly maskLines: (text: string) => string;
 
   constructor(toFile: FileLookup) {
     super();
-    this.toFile = toFile;
+    this.maskLines = createLinesMask(toFile);
   }
 
   private toOutput(result: RedactResult): string {
     if (result.complete) {
-      return maskSearchHits(result.text, this.toFile);
+      return this.maskLines(result.text);
     }
     const isFirst = !this.isHidden;
     this.isHidden = true;

@@ -1,4 +1,5 @@
 // 命令会不会把 .env 这类文件的内容打印出来。只看命令文本，是防误读，不防有意绕过。
+import { expandWildcard, unwrapEval } from './file-lookup.ts';
 import { isSensitivePath } from './gator-rules/index.ts';
 
 /** 不打印文件内容的命令。不在表里的一律当作会打印 */
@@ -50,7 +51,7 @@ function searchFiles(words: readonly string[]): string[] {
   return words.filter((word) => !word.startsWith('-')).slice(hasPatternFlag ? 0 : 1);
 }
 
-function doesPrintContent(rawSegment: string): boolean {
+function doesPrintContent(rawSegment: string, wholeCommand: string): boolean {
   const segment = stripWrappers(rawSegment.replaceAll(NOT_PRINTED, ' '));
   const [first = '', ...rest] = segment.match(WORD) ?? [];
   const command = first.slice(first.lastIndexOf('/') + 1);
@@ -65,10 +66,20 @@ function doesPrintContent(rawSegment: string): boolean {
   }
   const isSearch = SEARCH_COMMANDS.has(command);
   const words = isSearch ? searchFiles(rest) : [first, ...rest];
-  const isReading = isSearch || READ_COMMANDS.test(command);
-  return words.some((word) => isSensitiveFile(word, isReading));
+  const isReader = READ_COMMANDS.test(command);
+  // 引号里的 * 是表达式，shell 不展开：awk '$1 == "*"'
+  const unquoted = unwrapEval(wholeCommand).replaceAll(/'[^']*'|"[^"]*"/g, ' ');
+  return words.some(
+    (word) =>
+      isSensitiveFile(word, isSearch || isReader) ||
+      // 搜索结果的行首有文件名，逐行遮就够；这里只管 cat * 这种看不出哪行来自哪个文件的
+      (isReader &&
+        /[*?[]/.test(word) &&
+        unquoted.includes(word) &&
+        expandWildcard(wholeCommand, word).some((file) => isSensitivePath(file))),
+  );
 }
 
 export function doesPrintSensitiveFile(command: string): boolean {
-  return command.split(SEGMENT).some((segment) => doesPrintContent(segment));
+  return command.split(SEGMENT).some((segment) => doesPrintContent(segment, command));
 }

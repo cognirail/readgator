@@ -1,5 +1,5 @@
 // 命令与搜索结果里的路径，对应磁盘上的哪个文件。
-import { statSync } from 'node:fs';
+import { globSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 
@@ -24,11 +24,12 @@ export function unwrapEval(command: string): string {
   return quoted === undefined ? command : quoted.replaceAll(`'"'"'`, "'");
 }
 
+function expandHome(name: string): string {
+  return name.replace(/^(?:~|\$HOME|\$\{HOME\})(?=\/|$)/, () => homedir());
+}
+
 function resolveFrom(directory: string, name: string): string {
-  return path.resolve(
-    directory,
-    name.replace(/^(?:~|\$HOME|\$\{HOME\})(?=\/|$)/, () => homedir()),
-  );
+  return path.resolve(directory, expandHome(name));
 }
 
 /** 只看前面这么多个目录：很长的脚本里 cd 太多时，逐个去查会让命令变慢 */
@@ -62,4 +63,14 @@ export function createFileLookup(command = ''): FileLookup {
   const directories = findDirectories(command);
   return (name) =>
     directories.map((directory) => resolveFrom(directory, name)).find((file) => isFile(file));
+}
+
+/** 通配符在命令执行时可能展开成哪些文件。和 shell 一样，* 不含点开头的文件 */
+export function expandWildcard(command: string, pattern: string): string[] {
+  return findDirectories(command).flatMap((cwd) =>
+    globSync(expandHome(pattern), {
+      cwd,
+      exclude: (name) => /(?:^|\/)(?:\.git|node_modules)$/.test(name),
+    }),
+  );
 }
