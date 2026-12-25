@@ -1,0 +1,3 @@
+#!/bin/sh
+# 开启读取日志：在本机安全芯片里建一把密钥。只跑一次；要关掉就删 ~/.local/state/readgator/public.pem。
+exec /usr/bin/swift "${0%/*}/../src/enclave.swift" create "${READGATOR_STATE_DIR:-$HOME/.local/state/readgator}"

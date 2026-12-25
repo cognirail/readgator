@@ -22,6 +22,8 @@ chmodSync(path.join(brokenPath, 'node'), 0o755);
 
 const baseEnv = { ...process.env };
 delete baseEnv.CLAUDE_PROJECT_DIR;
+// 测试不写进真实的读取日志
+baseEnv.READGATOR_STATE_DIR = directory;
 
 interface ShellResult {
   readonly status: number | null;

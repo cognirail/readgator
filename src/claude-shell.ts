@@ -7,6 +7,7 @@ import { pipeline } from 'node:stream/promises';
 import { createFileLookup } from './file-lookup.ts';
 import { SecretStream, SensitiveFileStream } from './mask-stream.ts';
 import { findPlaceholderWrite } from './placeholder-write.ts';
+import { ReadLog, saveRead } from './read-log.ts';
 import { doesPrintSensitiveFile } from './sensitive-command.ts';
 
 const EXIT_CODE_FD = 3;
@@ -49,6 +50,12 @@ const isErrorSensitive = isSensitive && />\s*&\s*2|\/dev\/stderr/.test(command);
 const toFile = createFileLookup(command);
 const outputMask = isSensitive ? new SensitiveFileStream() : new SecretStream(toFile);
 const errorMask = isErrorSensitive ? new SensitiveFileStream() : new SecretStream(toFile);
+const log = new ReadLog();
+for (const mask of [outputMask, errorMask]) {
+  mask.on('data', (chunk: Buffer) => {
+    log.add(chunk.toString('utf8'));
+  });
+}
 const drained = Promise.all([
   pipeline(child.stdout, outputMask, process.stdout, { end: false }),
   pipeline(child.stderr, errorMask, process.stderr, { end: false }),
@@ -68,10 +75,15 @@ function reportExit(): void {
     return;
   }
   state.isReported = true;
-  process.stdout.write(outputMask.takePending());
-  process.stderr.write(errorMask.takePending());
+  const [output, error] = [outputMask.takePending(), errorMask.takePending()];
+  log.add(output);
+  log.add(error);
+  process.stdout.write(output);
+  process.stderr.write(error);
   writeSync(EXIT_CODE_FD, `${String(exitCode)}\n`);
   closeSync(EXIT_CODE_FD);
+  // agent 已经拿到退出码，记日志不占它的时间。不等后台进程：它可能一直不结束
+  saveRead(() => log.toRecord('claude', 'Bash', requested));
 }
 const timer = setInterval(() => {
   const now = Date.now();

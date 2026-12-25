@@ -3,7 +3,10 @@
 import { existsSync, readFileSync } from 'node:fs';
 
 import { findPlaceholderWrite } from './placeholder-write.ts';
-import { maskToolResult } from './tool-result.ts';
+import { recordToolResult } from './read-log.ts';
+import { maskToolResult, type ToolInput } from './tool-result.ts';
+
+const agent = process.argv[2] ?? '';
 
 type Json = Readonly<Record<string, unknown>>;
 
@@ -32,11 +35,18 @@ function denyWrite(event: Json): Json {
       };
 }
 
+/** 遮盖并记进日志 */
+function mask(tool: unknown, input: ToolInput, result: unknown): unknown {
+  const masked = maskToolResult(input, result);
+  recordToolResult(agent, String(tool), input, masked);
+  return masked;
+}
+
 function decideClaude(event: Json): Json {
   if (event.hook_event_name === 'PreToolUse') {
     return denyWrite(event);
   }
-  const masked = maskToolResult(toObject(event.tool_input), event.tool_response);
+  const masked = mask(event.tool_name, toObject(event.tool_input), event.tool_response);
   return isSame(masked, event.tool_response)
     ? {}
     : { hookSpecificOutput: { hookEventName: 'PostToolUse', updatedToolOutput: masked } };
@@ -46,7 +56,7 @@ function decideCodex(event: Json): Json {
   if (event.hook_event_name === 'PreToolUse') {
     return denyWrite(event);
   }
-  const masked = maskToolResult(toObject(event.tool_input), event.tool_response);
+  const masked = mask(event.tool_name, toObject(event.tool_input), event.tool_response);
   return isSame(masked, event.tool_response) ? {} : { decision: 'block', reason: toText(masked) };
 }
 
@@ -57,7 +67,7 @@ function decideAgy(event: Json): Json {
     const reason = findPlaceholderWrite(String(name), input);
     return reason === undefined ? {} : { decision: 'deny', reason };
   }
-  const masked = maskToolResult(input, event.result);
+  const masked = mask(name, input, event.result);
   return isSame(masked, event.result) ? {} : { overwriteResult: toText(masked) };
 }
 
@@ -67,7 +77,6 @@ const DECIDERS: Readonly<Record<string, (event: Json) => Json>> = {
   agy: decideAgy,
 };
 
-const agent = process.argv[2] ?? '';
 const decide = DECIDERS[agent];
 if (decide === undefined) {
   throw new Error(
