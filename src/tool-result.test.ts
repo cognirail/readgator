@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
 
 import { HIDDEN } from './mask.ts';
@@ -69,7 +72,7 @@ void test('没有行号的敏感文件搜索结果也遮住值', () => {
     `terraform.tfvars-db_password = "${PLAIN_PASSWORD}"`,
     `.aws/credentials-aws_secret_access_key = ${PLAIN_PASSWORD}`,
     `.env-export DB_PASSWORD=${PLAIN_PASSWORD}`,
-    `secrets.yaml-  password: ${PLAIN_PASSWORD}`,
+    `kubeconfig:    token: ${PLAIN_PASSWORD}`,
     `credentials:aws_secret_access_key = ${PLAIN_PASSWORD}`,
     `my app/.env:DB_PASSWORD=${PLAIN_PASSWORD}`,
     `.env-local:DB_PASSWORD=${PLAIN_PASSWORD}`,
@@ -81,12 +84,39 @@ void test('没有行号的敏感文件搜索结果也遮住值', () => {
       `terraform.tfvars-db_password = ${MASKED_VALUE}`,
       `.aws/credentials-aws_secret_access_key = ${MASKED_VALUE}`,
       `.env-export DB_PASSWORD=${MASKED_VALUE}`,
-      `secrets.yaml-  password: ${MASKED_VALUE}`,
+      `kubeconfig:    token: ${MASKED_VALUE}`,
       `credentials:aws_secret_access_key = ${MASKED_VALUE}`,
       `my app/.env:DB_PASSWORD=${MASKED_VALUE}`,
       `.env-local:DB_PASSWORD=${MASKED_VALUE}`,
     ].join('\n'),
   );
+});
+
+void test('磁盘上有这个敏感文件时，没有行号的行不管写成什么样都遮', () => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'readgator-'));
+  mkdirSync(path.join(directory, '.m2'));
+  const lines = [
+    ['.npmrc', `-//registry.npmjs.org/:_authToken=${PLAIN_PASSWORD}`],
+    ['.npmrc', `://registry.npmjs.org/:_authToken=${PLAIN_PASSWORD}`],
+    ['secrets.json', `-  "db.password": "${PLAIN_PASSWORD}"`],
+    ['secrets.json', `-"password":"${PLAIN_PASSWORD}"`],
+    ['secrets.yaml', `-  - password: ${PLAIN_PASSWORD}`],
+    ['.env', `-# DB_PASSWORD=${PLAIN_PASSWORD}`],
+    ['.netrc', `-machine api.example.com login alice password ${PLAIN_PASSWORD}`],
+    ['.pgpass', `-localhost:5432:mydb:myuser:${PLAIN_PASSWORD}`],
+    ['.m2/settings.xml', `-      <password>${PLAIN_PASSWORD}</password>`],
+    ['kubeconfig', `:    password: ${PLAIN_PASSWORD}`],
+    ['secrets', `:  password: ${PLAIN_PASSWORD}`],
+  ] as const;
+  for (const [name, rest] of lines) {
+    writeFileSync(path.join(directory, name), '');
+    const text = `${name}${rest}`;
+    const masked = maskToolResult({ command: `cd "${directory}" && rg -C2 x` }, text) as string;
+    assert.ok(!masked.includes(PLAIN_PASSWORD), masked);
+    assert.ok(masked.startsWith(name + rest.slice(0, 1)), masked);
+  }
+  const message = 'secrets.json: Unexpected token } in JSON at position 42';
+  assert.equal(maskToolResult({ command: `cd ${directory}; node a.js` }, message), message);
 });
 
 void test('看起来像分隔符、但不是敏感文件搜索结果的行不变', () => {
@@ -108,6 +138,20 @@ void test('看起来像分隔符、但不是敏感文件搜索结果的行不变
     "import x from '@aws-sdk/credential-providers';",
     '"@aws-sdk/credential-providers": "^3.1.0",',
     'node_modules/@aws-sdk/credential-provider-ini/package.json:  "name": "x"',
+    '    let p = aws_sdk::credentials::DefaultProvider::new();',
+    '    crate::secrets::load()?;',
+    '    "url": "https://secretmanager.googleapis.com/v1/projects/p/secrets:list",',
+    "fetch('http://secrets:8080/health')",
+    '      - ./.env:/app/.env:ro',
+    'docker run -v ./local.env:/app/.env:ro node app.js',
+    'implementation("com.example:secrets:1.2.3")',
+    'Failed to load config/secrets.yaml: missing required field host',
+    'Error reading ~/.kube/config: permission denied',
+    'docker pull ghcr.io/org/secrets:v1.2.3',
+    'secrets.json: Unexpected token } in JSON at position 42',
+    'secret-manager: failed to connect to vault',
+    'bin/credential-helper: command not found',
+    'credentials-provider: Token expired',
   ].join('\n');
   assert.equal(maskToolResult({}, text), text);
 });

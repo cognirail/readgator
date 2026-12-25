@@ -4,6 +4,7 @@ import { closeSync, fstatSync, writeSync } from 'node:fs';
 import { constants } from 'node:os';
 import { pipeline } from 'node:stream/promises';
 
+import { createFileLookup } from './file-lookup.ts';
 import { SecretStream, SensitiveFileStream } from './mask-stream.ts';
 import { findPlaceholderWrite } from './placeholder-write.ts';
 import { doesPrintSensitiveFile } from './sensitive-command.ts';
@@ -45,8 +46,9 @@ for (const output of [child.stdout, child.stderr]) {
 }
 /** 标准错误一般是报错，照常显示；命令把内容转到标准错误时才按敏感文件遮 */
 const isErrorSensitive = isSensitive && />\s*&\s*2|\/dev\/stderr/.test(command);
-const outputMask = isSensitive ? new SensitiveFileStream() : new SecretStream();
-const errorMask = isErrorSensitive ? new SensitiveFileStream() : new SecretStream();
+const toFile = createFileLookup(command);
+const outputMask = isSensitive ? new SensitiveFileStream() : new SecretStream(toFile);
+const errorMask = isErrorSensitive ? new SensitiveFileStream() : new SecretStream(toFile);
 const drained = Promise.all([
   pipeline(child.stdout, outputMask, process.stdout, { end: false }),
   pipeline(child.stderr, errorMask, process.stderr, { end: false }),

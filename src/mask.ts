@@ -1,6 +1,7 @@
 // 遮盖一段文本，或遮盖工具结果里的每个字符串并保持结构不变。
 import { stripVTControlCharacters } from 'node:util';
 
+import type { FileLookup } from './file-lookup.ts';
 import {
   HIDDEN_RULE_ID,
   isSensitivePath,
@@ -31,40 +32,47 @@ function isPathLike(path: string): boolean {
   );
 }
 
-/** git grep 搜历史版本时，路径前面还有 HEAD:，所以每个冒号之后也试一次 */
-function isSensitivePrefix(prefix: string): boolean {
-  return prefix.split(':').some((_, index, parts) => {
-    const path = parts.slice(index).join(':');
-    return isPathLike(path) && isSensitivePath(path);
-  });
+/** 名字=值，或 export 名字=值 */
+function isEquals(content: string): boolean {
+  return /^\s*(?:export\s+)?[\w.-]+\s*=/.test(content);
 }
 
-/** 名字=值，或 名字: 值 */
-function isAssignment(content: string): boolean {
-  const body = content.trimStart().replace(/^export\s+/, '');
-  return /^[\w.-]+\s*=/.test(body) || /^["']?[\w-]+["']?\s*:(?:\s|$)/.test(body);
+/** 名字: 值 */
+function isColon(content: string): boolean {
+  return /^\s*["']?[\w-]+["']?\s*:(?:\s|$)/.test(content);
 }
 
-/** 没有行号时，分隔符后面的部分像不像敏感文件里的一行 */
-function isContent(prefix: string, separator: string, content: string): boolean {
-  // 文件名里本来就常有 -：credentials-provider.ts
-  return separator === '-'
-    ? isAssignment(content)
-    : // 只有一个文件名、后面又是空格的，更像「credentials: include」这样的普通内容
-      !(/^\w+$/.test(prefix) && /^\s/.test(content));
+interface Hit {
+  readonly separator: string;
+  readonly content: string;
+  readonly toFile: FileLookup;
+}
+
+/** 有行号就够确定；没有行号时，这个文件要在磁盘上，找不到的只认写成赋值的行 */
+function isHit(path: string, { separator, content, toFile }: Hit): boolean {
+  if (!isSensitivePath(path)) {
+    return false;
+  }
+  if (separator.length > 1) {
+    return isPathLike(path);
+  }
+  // 文件名里本来就常有 -，后面又常跟冒号：credential-helper: command not found
+  const isAssignment = isEquals(content) || (separator === ':' && isColon(content));
+  // 「secrets.json: Unexpected token」是报错；文件里缩进的行至少有两个空格，或写成赋值
+  const isMessage = separator === ':' && /^ \S/.test(content);
+  return (isAssignment && isPathLike(path)) || (!isMessage && toFile(path) !== undefined);
 }
 
 /** 内容从哪里开始；不是来自 .env 这类文件的搜索结果就返回 undefined */
-function findHitContent(line: string): number | undefined {
+function findHitContent(line: string, toFile: FileLookup): number | undefined {
   const head = line.slice(0, MAX_PATH);
   for (const pattern of [NUMBERED, UNNUMBERED]) {
     for (const { 0: separator, index } of head.matchAll(pattern)) {
-      const prefix = head.slice(0, index);
       const from = index + separator.length;
-      if (
-        isSensitivePrefix(prefix) &&
-        (pattern === NUMBERED || isContent(prefix, separator, line.slice(from)))
-      ) {
+      const hit = { separator, content: line.slice(from), toFile };
+      // git grep 搜历史版本时，路径前面还有 HEAD:，所以每个冒号之后也试一次
+      const parts = head.slice(0, index).split(':');
+      if (parts.some((_, start) => isHit(parts.slice(start).join(':'), hit))) {
         return from;
       }
     }
@@ -72,27 +80,27 @@ function findHitContent(line: string): number | undefined {
   return undefined;
 }
 
-function maskSearchHit(line: string): string {
+function maskSearchHit(line: string, toFile: FileLookup): string {
   // --color=always 会在路径与行号之间插颜色码
   const plain = line.includes('\u{1B}') ? stripVTControlCharacters(line) : line;
-  const from = findHitContent(plain);
+  const from = findHitContent(plain, toFile);
   return from === undefined ? line : plain.slice(0, from) + redactAssignments(plain.slice(from));
 }
 
 /** 搜索结果里来自 .env 这类文件的行，值全部遮住 */
-export function maskSearchHits(text: string): string {
+export function maskSearchHits(text: string, toFile: FileLookup): string {
   return text
     .split('\n')
-    .map((line) => maskSearchHit(line))
+    .map((line) => maskSearchHit(line, toFile))
     .join('\n');
 }
 
-export function maskText(text: string, isSensitiveSource: boolean): string {
+export function maskText(text: string, isSensitiveSource: boolean, toFile: FileLookup): string {
   if (isSensitiveSource) {
     return redactAssignments(text);
   }
   const result = redact(text);
-  return result.complete ? maskSearchHits(result.text) : HIDDEN;
+  return result.complete ? maskSearchHits(result.text, toFile) : HIDDEN;
 }
 
 /** 描述结构的字段：改了会让 agent 认不出这个结果，从而退回原文 */

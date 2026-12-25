@@ -2,6 +2,7 @@
 import { Transform, type TransformCallback } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
 
+import type { FileLookup } from './file-lookup.ts';
 import { redactAssignments, Redactor, type RedactResult } from './gator-rules/index.ts';
 import { HIDDEN, maskSearchHits } from './mask.ts';
 
@@ -19,10 +20,16 @@ export class SecretStream extends MaskStream {
   private readonly decoder = new StringDecoder('utf8');
   private readonly redactor = new Redactor();
   private isHidden = false;
+  private readonly toFile: FileLookup;
+
+  constructor(toFile: FileLookup) {
+    super();
+    this.toFile = toFile;
+  }
 
   private toOutput(result: RedactResult): string {
     if (result.complete) {
-      return maskSearchHits(result.text);
+      return maskSearchHits(result.text, this.toFile);
     }
     const isFirst = !this.isHidden;
     this.isHidden = true;

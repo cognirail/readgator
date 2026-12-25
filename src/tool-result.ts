@@ -1,4 +1,5 @@
 // 各家 agent 共用：遮盖一次工具调用的结果。
+import { createFileLookup } from './file-lookup.ts';
 import { isSensitivePath } from './gator-rules/index.ts';
 import { HIDDEN, mapStrings, maskText } from './mask.ts';
 import { doesPrintSensitiveFile } from './sensitive-command.ts';
@@ -31,7 +32,8 @@ function doesReadSensitiveFile(input: ToolInput): boolean {
 export function maskToolResult(input: ToolInput, result: unknown): unknown {
   try {
     const isSensitiveSource = doesReadSensitiveFile(input);
-    return mapStrings(result, (text) => maskText(text, isSensitiveSource));
+    const toFile = createFileLookup(pickStrings(input, COMMAND_KEYS)[0]);
+    return mapStrings(result, (text) => maskText(text, isSensitiveSource, toFile));
   } catch {
     return mapStrings(result, () => HIDDEN);
   }

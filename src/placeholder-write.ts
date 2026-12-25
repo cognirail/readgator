@@ -1,6 +1,7 @@
 // 拦下把占位符写进文件的调用：写进去会盖掉真正的值。
 import { readFileSync, statSync } from 'node:fs';
 
+import { createFileLookup, unquote, unwrapEval } from './file-lookup.ts';
 import { findPlaceholders, findSecrets, isSensitivePath } from './gator-rules/index.ts';
 import { COMMAND_KEYS, PATH_KEYS, pickStrings, type ToolInput } from './tool-result.ts';
 
@@ -14,30 +15,25 @@ const PATCH_START = '*** Begin Patch';
 const PATCH_FILE = /^\*\*\* (?:Add|Update) File: (.+)$/gm;
 const PATCH_NEW_LINE = /^\+.*$/gm;
 
-/** 命令里的重定向目标；tee 与 sed 的参数分别由专用函数收集 */
+/** 命令里的重定向目标；带文件参数的命令由 findTargets 收集 */
 const REDIRECTION = /(?<![-=<>])>{1,2}\|?\s*("[^"]*"|'[^']*'|[^\s&|;()<>]+)/g;
+/** 会写文件的命令，和它后面到分号、管道为止的参数；引号里的分号不算结束 */
+const WRITE_COMMAND = /\b(tee|g?sed|mv|cp)\s((?:"[^"]*"|'[^']*'|[^;&|\n"'])*)/g;
+const IN_PLACE = /^(?:-\w*i|--in-place)/;
 
-function shellWords(text: string): string[] {
-  return text.match(/"(?:\\.|[^"])*"|'(?:\\.|[^'])*'|[^\s&|;()<>]+/g) ?? [];
-}
-
-function unquote(value: string): string {
-  return value.replaceAll(/["']/g, '');
-}
-
-function findTeeTargets(command: string): string[] {
-  return (command.match(/\btee\b[^;&\n]*/g) ?? []).flatMap((tee) =>
-    shellWords(tee.replace(/^.*?\btee\b\s*/, '')).filter((path) => !path.startsWith('-')),
-  );
-}
-
-/** sed 的 -i / --in-place 后，所有非选项参数都作为可能的目标 */
-function findSedTargets(command: string): string[] {
-  return (command.match(/\bsed\s[^;&\n]*/g) ?? [])
-    .filter((sed) => /\s(?:-[^\s]*i|--in-place(?:=|\s|$))/.test(sed))
-    .flatMap((sed) =>
-      shellWords(sed.replace(/^.*?\bsed\b\s*/, '')).filter((path) => !path.startsWith('-')),
-    );
+/** tee 与 sed -i 的全部参数、mv 与 cp 的最后一个参数，都可能是要写的文件 */
+function findTargets(command: string): string[] {
+  return command
+    .matchAll(WRITE_COMMAND)
+    .flatMap(([, name = '', rest = '']) => {
+      const words = rest.match(/"[^"]*"|'[^']*'|[^\s()<>]+/g) ?? [];
+      const files = words.filter((word) => !word.startsWith('-'));
+      if (name.endsWith('sed')) {
+        return words.some((word) => IN_PLACE.test(word)) ? files : [];
+      }
+      return name === 'tee' ? files : files.slice(-1);
+    })
+    .toArray();
 }
 
 interface Write {
@@ -64,14 +60,12 @@ function toPatchWrites(patch: string): Write[] {
 
 /** Claude Code 会在每条命令后面接一段 pwd，把当前目录写进它自己的临时文件，不算 */
 function toCommandWrite(command: string): Write | undefined {
-  const text = command.replace(/pwd -P >\|.*$/s, '');
+  const text = unwrapEval(command).replace(/pwd -P >\|.*$/s, '');
   const targets = text
     .matchAll(REDIRECTION)
     .map((match) => match[1] ?? '')
     .toArray();
-  const paths = [...targets, ...findTeeTargets(text), ...findSedTargets(text)].map((path) =>
-    unquote(path),
-  );
+  const paths = [...targets, ...findTargets(text)].map((path) => unquote(path));
   return paths.length === 0 ? undefined : { text, paths, kind: 'command' };
 }
 
@@ -105,10 +99,16 @@ function doesFileHave(path: string, placeholder: string): boolean {
   }
 }
 
-/** 只读普通文件：命令的目标可能是 /dev/tty，读它会一直等 */
-function doesFileHaveSecret(path: string): boolean {
+/** 放密钥的配置文件都不大；更大的多半是日志，查它会让命令等好几秒 */
+const MAX_CONFIG_BYTES = 1024 * 1024;
+
+function doesFileHaveSecret(file: string | undefined): boolean {
   try {
-    return statSync(path).isFile() && findSecrets(readFileSync(path, 'utf8')).findings.length > 0;
+    return (
+      file !== undefined &&
+      statSync(file).size <= MAX_CONFIG_BYTES &&
+      findSecrets(readFileSync(file, 'utf8')).findings.length > 0
+    );
   } catch {
     return false;
   }
@@ -120,12 +120,13 @@ export function findPlaceholderWrite(toolName: string, input: ToolInput): string
   if (write === undefined) {
     return undefined;
   }
+  const toFile = createFileLookup(pickStrings(input, COMMAND_KEYS)[0]);
   for (const { text, paths, kind } of write) {
     const found = findPlaceholders(text)
       .map(({ start, end }) => text.slice(start, end))
       .find((placeholder) =>
         kind === 'command'
-          ? paths.some((path) => isSensitivePath(path) || doesFileHaveSecret(path))
+          ? paths.some((path) => isSensitivePath(path) || doesFileHaveSecret(toFile(path)))
           : paths.length === 0 || paths.some((path) => !doesFileHave(path, placeholder)),
       );
     if (found !== undefined) {

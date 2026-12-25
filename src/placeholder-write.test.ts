@@ -13,6 +13,8 @@ const secretFile = path.join(directory, 'app.env');
 writeFileSync(secretFile, `DB=${PLAIN_PASSWORD}`);
 const tokenFile = path.join(directory, 'notes.txt');
 writeFileSync(tokenFile, `GH=${FAKE_TOKEN}`);
+const largeLog = path.join(directory, 'server.log');
+writeFileSync(largeLog, `GH=${FAKE_TOKEN}\n`.padEnd(1024 * 1024 + 1, 'x\n'));
 /** 本来就有占位符的文件，例如介绍本工具的文档 */
 const document = path.join(directory, 'README.md');
 writeFileSync(document, `说明：${MASKED_VALUE}`);
@@ -45,6 +47,13 @@ const REFUSED: readonly (readonly [toolName: string, input: ToolInput])[] = [
   ['run_command', { CommandLine: `echo ${LINE} | tee -a .env` }],
   ['Bash', { command: `echo 'GH=${MASKED_TOKEN}' > ${tokenFile}` }],
   ['Bash', { command: `echo 'GH=${MASKED_TOKEN}' | tee /dev/stderr .env` }],
+  ['Bash', { command: `cd ${directory} && echo 'GH=${MASKED_TOKEN}' > notes.txt` }],
+  ['Bash', { command: `eval 'cd ${directory} && echo '"'"'${MASKED_TOKEN}'"'"' > notes.txt'` }],
+  ['Bash', { command: `sed -i '' 's|A=.*|A=https://x.dev?a=1&key=${MASKED_VALUE}|' .env` }],
+  ['Bash', { command: `eval 'sed -i '"'"'/^A=/d; $a ${LINE}'"'"' .env' < /dev/null` }],
+  ['Bash', { command: `gsed -i 's/DB=.*/${LINE}/' .env` }],
+  ['Bash', { command: `sed 's/DB=.*/${LINE}/' .env > /tmp/x && mv /tmp/x .env` }],
+  ['Bash', { command: `jq '.a = "${MASKED_VALUE}"' auth.json > t.tmp && mv t.tmp auth.json` }],
 ];
 
 const ALLOWED: readonly (readonly [toolName: string, input: ToolInput])[] = [
@@ -72,6 +81,8 @@ const ALLOWED: readonly (readonly [toolName: string, input: ToolInput])[] = [
   ['Bash', { command: `grep -v ${MASKED_VALUE} README.md > clean.md` }],
   ['Bash', { command: `echo ok > status.txt && rg ${MASKED_VALUE} src/` }],
   ['Bash', { command: 'echo A=1 >> .env' }],
+  ['Bash', { command: `echo "debug: ${MASKED_TOKEN}" >> ${largeLog}` }],
+  ['Bash', { command: `rg ${MASKED_VALUE} src; cp a.txt b.txt` }],
 ];
 
 void test('把占位符写进文件的调用被拒绝', () => {
