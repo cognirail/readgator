@@ -1,0 +1,31 @@
+#!/bin/sh
+# 用法：hook <claude|codex|agy>。先跑遮盖程序；它启动不了或出错时，输出固定的「已隐藏」，不放原文。
+input=$(cat)
+if output=$(printf '%s' "$input" | node "${0%/*}/../src/hook.ts" "$1"); then
+  printf '%s' "$output"
+  exit 0
+fi
+
+hidden=mock_hidden_masked
+case "$input" in
+  *'"hook_event_name":"PreToolUse"'* | *'"hookEventName":"PreToolUse"'*)
+    echo 'readGator 出错，这次写入没有执行' >&2
+    exit 2
+    ;;
+esac
+case "$1" in
+  codex) printf '{"decision":"block","reason":"%s"}' "$hidden" ;;
+  agy) printf '{"overwriteResult":"%s"}' "$hidden" ;;
+  *)
+    # Claude Code 要求替换内容的结构与原结果一致，否则退回原文；认不出结构的工具只能停下这一轮
+    case "$input" in
+      *'"tool_name":"Read"'*)
+        printf '{"hookSpecificOutput":{"hookEventName":"PostToolUse","updatedToolOutput":{"type":"text","file":{"filePath":"hidden","content":"%s","numLines":1,"startLine":1,"totalLines":1}}}}' "$hidden"
+        ;;
+      *'"tool_name":"mcp__'*)
+        printf '{"hookSpecificOutput":{"hookEventName":"PostToolUse","updatedToolOutput":"%s"}}' "$hidden"
+        ;;
+      *) printf '{"continue":false,"stopReason":"readGator 出错，没能遮盖这次工具结果"}' ;;
+    esac
+    ;;
+esac

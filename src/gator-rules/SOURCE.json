@@ -1,0 +1,16 @@
+{
+  "commit": "3f9f08ac5a989d9ed821f9b71d0c23b48e7b2df8",
+  "files": {
+    "LICENSE-betterleaks": "caea114592a8f8e5e05a116d63a99e0ccd79a3ff74f4ddf270bcf4c929eb021e",
+    "betterleaks-rules.ts": "e8b27f2178ae35641d2ea5e5f84cec71deb77d37eaec649d41f4078a402f2dfc",
+    "find-secrets.ts": "5faed2af3dd7467b5de0b2d76e95a9d1bc4ff4b800637c88a5445845f6e1e16f",
+    "index.ts": "a317a4a9d06c2db8976acac02b9b4b65213e170b6ade3f40843d25553e0d64b2",
+    "key-block.ts": "496c10c0bbfbcaedb4c0fcea34c4d694fbc135aa446122d4b258c07b34ab2181",
+    "keywords.ts": "3122a00e71e11d589a84d53531dfa071862d8a2d8744a9068963cff955a275c5",
+    "own-rules.ts": "798911dfb95b97db5a3e0530d73393ecf259eb26081b37004bc87d4a84c37691",
+    "placeholder.ts": "083f9cdc7d4f26fdb3a64649c19277e3d1f1f03d91592857936dd6cee594db8d",
+    "redact-assignments.ts": "5a59eff292f5e65b05a25033829e0f2c3f7b87b7620f047ed5c9fe736687f4cd",
+    "redact.ts": "90ada1ff87d9b19fc85481309b2532ecd9158507f9afaa47936860ccdb4da9f4",
+    "sensitive-path.ts": "c6e18dbfc4d87251bfc700ceb2ecd9d15d979d3dbcccd733126a8a5e94363c3a"
+  }
+}

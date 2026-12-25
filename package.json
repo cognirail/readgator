@@ -1,0 +1,28 @@
+{
+  "name": "readgator",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Masks secrets in what AI coding agents read: tool results and shell output. No runtime dependencies.",
+  "license": "MIT",
+  "packageManager": "pnpm@11.21.0",
+  "engines": {
+    "node": ">=24.22.2"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "lint": "eslint",
+    "lint:fix": "eslint --fix . && prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "node --test \"src/**/*.test.ts\"",
+    "check": "pnpm typecheck && pnpm lint && pnpm format:check && pnpm test"
+  },
+  "prettier": "@cognirail/eslint-config/prettier",
+  "devDependencies": {
+    "@cognirail/eslint-config": "3.1.2",
+    "@types/node": "24.19.4",
+    "eslint": "10.16.0",
+    "prettier": "3.10.2",
+    "typescript": "6.0.3"
+  }
+}
