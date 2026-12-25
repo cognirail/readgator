@@ -29,8 +29,7 @@ const NETRC_WORD = /(?:^|\s)(?:machine|login|password|account)\s*$/;
  */
 type OpenValue =
   | { readonly kind: 'quote'; readonly quote: string }
-  | { readonly kind: 'next-line' }
-  | { readonly kind: 'deeper' | 'child'; readonly indent: number };
+  | { readonly kind: 'next-line' | 'deeper' | 'child'; readonly indent: number };
 
 interface MaskedLine {
   readonly text: string;
@@ -59,9 +58,8 @@ function openValueOf(value: string, indent: number): OpenValue {
   if (quote !== undefined && !hasClosingQuote(value.slice(quote.length), quote)) {
     return { kind: 'quote', quote };
   }
-  return value.trimEnd().endsWith('\\') || NETRC_WORD.test(value)
-    ? { kind: 'next-line' }
-    : { kind: 'deeper', indent };
+  const isContinued = value.trimEnd().endsWith('\\') || NETRC_WORD.test(value);
+  return { kind: isContinued ? 'next-line' : 'deeper', indent };
 }
 
 /** 认出了名字的一行；name 连着后面的等号或冒号，indent 是名字所在的列 */
@@ -96,7 +94,7 @@ function maskLine(line: string, open: OpenValue | undefined): MaskedLine {
   // 注释号后面习惯空一格，那一格不算缩进
   const column = indent.length + Math.max(commentIndent.length - 1, 0);
   if (open?.kind === 'next-line') {
-    return { text: PLACEHOLDER, open: openValueOf(line, column) };
+    return { text: PLACEHOLDER, open: openValueOf(line, Math.min(column, open.indent)) };
   }
   if (open?.kind === 'deeper' && column > open.indent) {
     return { text: PLACEHOLDER, open };

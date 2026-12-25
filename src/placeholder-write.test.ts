@@ -5,12 +5,14 @@ import path from 'node:path';
 import { test } from 'node:test';
 
 import { findPlaceholderWrite } from './placeholder-write.ts';
-import { MASKED_VALUE, PLAIN_PASSWORD } from './testing/fake-secret.ts';
+import { FAKE_TOKEN, MASKED_TOKEN, MASKED_VALUE, PLAIN_PASSWORD } from './testing/fake-secret.ts';
 import type { ToolInput } from './tool-result.ts';
 
 const directory = mkdtempSync(path.join(tmpdir(), 'readgator-'));
 const secretFile = path.join(directory, 'app.env');
 writeFileSync(secretFile, `DB=${PLAIN_PASSWORD}`);
+const tokenFile = path.join(directory, 'notes.txt');
+writeFileSync(tokenFile, `GH=${FAKE_TOKEN}`);
 /** 本来就有占位符的文件，例如介绍本工具的文档 */
 const document = path.join(directory, 'README.md');
 writeFileSync(document, `说明：${MASKED_VALUE}`);
@@ -18,6 +20,14 @@ writeFileSync(document, `说明：${MASKED_VALUE}`);
 const LINE = `DB=${MASKED_VALUE}`;
 function toPatch(file: string, line: string): ToolInput {
   return { command: `*** Begin Patch\n*** Update File: ${file}\n@@\n${line}\n*** End Patch` };
+}
+
+function toMultiPatch(files: readonly (readonly [file: string, line: string])[]): ToolInput {
+  return {
+    command: `*** Begin Patch\n${files
+      .map(([file, line]) => `*** Update File: ${file}\n@@\n${line}`)
+      .join('\n')}\n*** End Patch`,
+  };
 }
 
 const REFUSED: readonly (readonly [toolName: string, input: ToolInput])[] = [
@@ -31,7 +41,10 @@ const REFUSED: readonly (readonly [toolName: string, input: ToolInput])[] = [
   ['Bash', { command: `cat <<'EOF' > .env\n${LINE}\nEOF` }],
   ['Bash', { command: `eval 'echo "${LINE}" >> .env' < /dev/null && pwd -P >| /tmp/x` }],
   ['bash', { command: `sed -i '' 's|DB=.*|${LINE}|' .env` }],
+  ['bash', { command: `sed --in-place 's|DB=.*|${LINE}|' .env` }],
   ['run_command', { CommandLine: `echo ${LINE} | tee -a .env` }],
+  ['Bash', { command: `echo 'GH=${MASKED_TOKEN}' > ${tokenFile}` }],
+  ['Bash', { command: `echo 'GH=${MASKED_TOKEN}' | tee /dev/stderr .env` }],
 ];
 
 const ALLOWED: readonly (readonly [toolName: string, input: ToolInput])[] = [
@@ -42,11 +55,22 @@ const ALLOWED: readonly (readonly [toolName: string, input: ToolInput])[] = [
   ['edit_file', { Path: secretFile, Target: LINE, Replacement: 'x' }],
   ['apply_patch', toPatch(secretFile, `-${LINE}\n+DB=x`)],
   ['apply_patch', toPatch(document, `+${LINE}`)],
+  [
+    'apply_patch',
+    toMultiPatch([
+      [document, `+${LINE}`],
+      [path.join(directory, 'src/foo.ts'), '+const value = 1;'],
+    ]),
+  ],
   ['grep', { pattern: MASKED_VALUE, path: 'src' }],
   ['send_message', { text: LINE }],
   ['Bash', { command: `grep -rn ${MASKED_VALUE} src 2>&1` }],
   ['Bash', { command: `eval 'grep ${MASKED_VALUE} src' < /dev/null && pwd -P >| /tmp/x` }],
   ['Bash', { command: `echo "a -> ${MASKED_VALUE}" > /dev/null` }],
+  ['Bash', { command: `node -e 'if (x > 0) console.log("${MASKED_VALUE}")'` }],
+  ['Bash', { command: `git commit -m "docs: ${MASKED_VALUE} (> 8MB)"` }],
+  ['Bash', { command: `grep -v ${MASKED_VALUE} README.md > clean.md` }],
+  ['Bash', { command: `echo ok > status.txt && rg ${MASKED_VALUE} src/` }],
   ['Bash', { command: 'echo A=1 >> .env' }],
 ];
 
@@ -54,7 +78,7 @@ void test('把占位符写进文件的调用被拒绝', () => {
   for (const [toolName, input] of REFUSED) {
     assert.match(
       findPlaceholderWrite(toolName, input) ?? '',
-      new RegExp(MASKED_VALUE),
+      /mock_[a-z0-9_]+_masked/,
       JSON.stringify([toolName, input]),
     );
   }

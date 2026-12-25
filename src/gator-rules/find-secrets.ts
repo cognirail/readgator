@@ -157,7 +157,8 @@ const OUTER_QUOTES = /^["']{1,2}|["']{1,2}$/g;
 /** 20 位以上，带数字或大小写混着：令牌写在用户名位置，密码随便填（curl -u <令牌>:x） */
 function isTokenLike(user: string): boolean {
   return (
-    /^[\w.+/=-]{20,}$/.test(user) && (/\d/.test(user) || (/[a-z]/.test(user) && /[A-Z]/.test(user)))
+    /^[\w.+/=%-]{20,}$/.test(user) &&
+    (/\d/.test(user) || (/[a-z]/.test(user) && /[A-Z]/.test(user)))
   );
 }
 

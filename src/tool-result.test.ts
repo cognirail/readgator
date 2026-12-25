@@ -64,6 +64,54 @@ void test('搜索结果的各种行首', () => {
   );
 });
 
+void test('没有行号的敏感文件搜索结果也遮住值', () => {
+  const lines = [
+    `terraform.tfvars-db_password = "${PLAIN_PASSWORD}"`,
+    `.aws/credentials-aws_secret_access_key = ${PLAIN_PASSWORD}`,
+    `.env-export DB_PASSWORD=${PLAIN_PASSWORD}`,
+    `secrets.yaml-  password: ${PLAIN_PASSWORD}`,
+    `credentials:aws_secret_access_key = ${PLAIN_PASSWORD}`,
+    `my app/.env:DB_PASSWORD=${PLAIN_PASSWORD}`,
+    `.env-local:DB_PASSWORD=${PLAIN_PASSWORD}`,
+  ];
+  const masked = maskToolResult({}, lines.join('\n')) as string;
+  assert.equal(
+    masked,
+    [
+      `terraform.tfvars-db_password = ${MASKED_VALUE}`,
+      `.aws/credentials-aws_secret_access_key = ${MASKED_VALUE}`,
+      `.env-export DB_PASSWORD=${MASKED_VALUE}`,
+      `secrets.yaml-  password: ${MASKED_VALUE}`,
+      `credentials:aws_secret_access_key = ${MASKED_VALUE}`,
+      `my app/.env:DB_PASSWORD=${MASKED_VALUE}`,
+      `.env-local:DB_PASSWORD=${MASKED_VALUE}`,
+    ].join('\n'),
+  );
+});
+
+void test('看起来像分隔符、但不是敏感文件搜索结果的行不变', () => {
+  const text = [
+    "    credentials: 'include',",
+    'process.env.HOME',
+    'vite.env.d.ts:3:interface X {}',
+    'see docs/env.md: hello',
+    'http://localhost:3000/a-b',
+    'cat: .env: No such file or directory',
+    'cat: app/.env: No such file or directory',
+    'loaded .env: ok',
+    '- .env: 本地配置',
+    'credentials: include',
+    'src/credentials-provider.ts:  const x = 1',
+    'src/credentials-provider.ts:export const x = 1',
+    'src/secrets-store.ts-  return a;',
+    'k8s/secrets-store.yaml',
+    "import x from '@aws-sdk/credential-providers';",
+    '"@aws-sdk/credential-providers": "^3.1.0",',
+    'node_modules/@aws-sdk/credential-provider-ini/package.json:  "name": "x"',
+  ].join('\n');
+  assert.equal(maskToolResult({}, text), text);
+});
+
 void test('不是搜索结果的行不变', () => {
   const text = [
     '.env.local',

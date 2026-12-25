@@ -12,25 +12,61 @@ import {
 /** 没查完或出错时代替整段内容 */
 export const HIDDEN = placeholderFor(HIDDEN_RULE_ID);
 
-/** 搜索结果里路径和内容之间的部分。有行号时路径里可以有空格，也可以只是一个文件名 */
+/** 有行号的搜索结果分隔符：路径:行号:内容，或路径-行号-内容 */
 const NUMBERED = /:\d+:|-\d+-/g;
-/** 没有行号：路径:内容，或 grep -C 的上下文行 路径-名字=值 */
-const UNNUMBERED = /:|-(?=[A-Za-z_][\w.-]*\s*[=:])/g;
+/** 没有行号：路径:内容，或 grep -C 的上下文行 路径-内容 */
+const UNNUMBERED = /[:-]/g;
 const MAX_PATH = 300;
+
+/** 有引号或括号、冒号后有空格（cat: .env）的都不是路径 */
+const NOT_PATH = /["'`()<>,;=]|:\s/;
+
+/** 搜索结果行首的路径。带空格的要有 /，否则「loaded .env: ok」这样的句子也算 */
+function isPathLike(path: string): boolean {
+  return (
+    path === path.trimStart() &&
+    !path.startsWith('-') &&
+    !NOT_PATH.test(path) &&
+    (!/\s/.test(path) || path.includes('/'))
+  );
+}
+
+/** git grep 搜历史版本时，路径前面还有 HEAD:，所以每个冒号之后也试一次 */
+function isSensitivePrefix(prefix: string): boolean {
+  return prefix.split(':').some((_, index, parts) => {
+    const path = parts.slice(index).join(':');
+    return isPathLike(path) && isSensitivePath(path);
+  });
+}
+
+/** 名字=值，或 名字: 值 */
+function isAssignment(content: string): boolean {
+  const body = content.trimStart().replace(/^export\s+/, '');
+  return /^[\w.-]+\s*=/.test(body) || /^["']?[\w-]+["']?\s*:(?:\s|$)/.test(body);
+}
+
+/** 没有行号时，分隔符后面的部分像不像敏感文件里的一行 */
+function isContent(prefix: string, separator: string, content: string): boolean {
+  // 文件名里本来就常有 -：credentials-provider.ts
+  return separator === '-'
+    ? isAssignment(content)
+    : // 只有一个文件名、后面又是空格的，更像「credentials: include」这样的普通内容
+      !(/^\w+$/.test(prefix) && /^\s/.test(content));
+}
 
 /** 内容从哪里开始；不是来自 .env 这类文件的搜索结果就返回 undefined */
 function findHitContent(line: string): number | undefined {
   const head = line.slice(0, MAX_PATH);
-  const run = /^\S*/.exec(head)?.[0] ?? '';
-  const candidates = [
-    ...head.matchAll(NUMBERED).map((match) => ({ match, isNumbered: true })),
-    ...run.matchAll(UNNUMBERED).map((match) => ({ match, isNumbered: false })),
-  ];
-  for (const { match, isNumbered } of candidates) {
-    // git grep 搜历史版本时，路径前面还有 HEAD:
-    const path = line.slice(line.lastIndexOf(':', match.index - 1) + 1, match.index);
-    if ((isNumbered || /[./]/.test(path)) && isSensitivePath(path)) {
-      return match.index + match[0].length;
+  for (const pattern of [NUMBERED, UNNUMBERED]) {
+    for (const { 0: separator, index } of head.matchAll(pattern)) {
+      const prefix = head.slice(0, index);
+      const from = index + separator.length;
+      if (
+        isSensitivePrefix(prefix) &&
+        (pattern === NUMBERED || isContent(prefix, separator, line.slice(from)))
+      ) {
+        return from;
+      }
     }
   }
   return undefined;
