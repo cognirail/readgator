@@ -114,7 +114,8 @@ function startHeld(raw: string, isDiff: boolean): Held | undefined {
 
 /** 文档到这一行之前就结束了：缩进比顶层浅，顶层却不是名字，或同一个字段又出现一次 */
 function isOutside(held: Held, { column, body, isHunk, isItem }: Line): boolean {
-  if (isHunk && held.isSecret && held.hasVersion) {
+  // 同一个文件的下一段，段头可能又是 data:
+  if (isHunk && held.hasVersion && (held.isSecret || held.hasData)) {
     return false;
   }
   if (body === '' || column > held.column) {

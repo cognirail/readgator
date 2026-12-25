@@ -51,6 +51,16 @@ const REFUSED = [
   "rg DB_PWD -g '*.secret.yaml'",
   "grep -rn DB_PWD --include='*.secret.yaml' .",
   'grep -rne DB_PWD a.secret.yaml',
+  "kubectl patch secret demo -p '{}' -o yaml",
+  'kubectl label secret demo a=b -o yaml',
+  'grep -esecret a.secret.yaml',
+  'rg -tyaml password a.secret.yaml',
+  'rg -L password a.secret.yaml',
+  'kubectl get secret demo -o yaml | grep -esecret',
+  'git blame -s a.secret.yaml',
+  'echo "Bearer $(cat a.secret.yaml)"',
+  'echo "$(echo $(cat a.secret.yaml))"',
+  `echo "$(cat a.secret.yaml | sed 's/(a)/b/')"`,
 ];
 
 const ALLOWED = [
@@ -101,6 +111,12 @@ const ALLOWED = [
   'cat a.secret.yaml | kubectl apply -f -',
   'kubectl get secret demo -o yaml | kubectl create -n b -f -',
   'timeout 10 git add a.secret.yaml',
+  `AUTH="Bearer $(kubectl get secret demo -o jsonpath='{.data.a}' | base64 -d)"`,
+  `URL="postgres://u:$(kubectl get secret demo -o jsonpath='{.data.a}' | base64 -d)@h/db"`,
+  'URL="u:$(cat a.secret.yaml)@$(cat b.secret.yaml)/db"',
+  "grep -rn password --exclude '*.secret.yaml' .",
+  'grep -L password a.secret.yaml',
+  'kubectl create secret generic demo --from-file=a.txt --dry-run=client -o yaml | kubeseal',
   'cat src/secret-read.ts',
 ];
 

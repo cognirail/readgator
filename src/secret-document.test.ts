@@ -82,6 +82,7 @@ void test('命令里看不出读了什么时，Secret 的值也全部遮住', ()
     ),
     'diff 里删了列表的一项': LIST.replaceAll(/^(?=.)/gm, '-'),
     'diff 的第二段': `${SOURCE.replaceAll(/^(?=.)/gm, ' ')}@@ -50,2 +50,2 @@\n+  B: ${PLAIN_PASSWORD}\n`,
+    'diff 两段都在 data 里，看不到 kind': `@@ -1,3 +1,3 @@\n apiVersion: v1\n data:\n+  A: b\n@@ -20,2 +20,2 @@ data:\n+  B: ${PLAIN_PASSWORD}\n`,
     'diff 只有 stringData 里的一段': `@@ -5,2 +5,2 @@ stringData:\n   A: b\n+  B: ${PLAIN_PASSWORD}\n`,
     '值里有 ---': SOURCE.replace('stringData:\n', 'stringData:\n  a.yaml: |\n    ---\n    b: c\n'),
     行号后面是空行: `1\tapiVersion: v1\n2\tkind: Secret\n3\t\n4\tdata:\n5\t  A: ${PLAIN_PASSWORD}\n`,

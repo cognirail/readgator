@@ -18,10 +18,12 @@ const READERS = new Set(
 const SEARCHERS = /^(?:egrep|fgrep|grep|rg)$/;
 /** 只出数量、有没有、文件名 */
 const QUIET_SEARCH = /^--(?:count|count-matches|files-with-matches|files-without-match|quiet)$/;
+/** 连写的短选项，到第一个带值的为止：-esecret 是 -e，-rne 是 -rne */
+const SHORT_OPTIONS = /^-(?:[A-Za-z]*?[efgtmABC]|[A-Za-z]+)/;
 /** 搜索词写在选项里，其余的都是文件 */
-const PATTERN_OPTION = /^(?:-e|-[A-Za-z]*[ef]$|--(?:regexp|file)(?:=|$))/;
-/** 后一个词是搜索词或文件类型，不是文件 */
-const VALUE_OPTION = /^(?:-[A-Za-z]*[eft]|--(?:regexp|file|type))$/;
+const PATTERN_OPTION = /^--(?:regexp|file)(?:=|$)/;
+/** 后一个词是搜索词、文件类型或要排除的，不是要读的文件 */
+const VALUE_OPTION = /^--(?:regexp|file|type|exclude(?:-dir|-from)?)$/;
 /** 限定搜哪些文件；! 开头的是排除 */
 const GLOB_OPTION = /^(?:-g|--(?:include|i?glob))$/;
 const GLOB = /^(?:-g|--(?:include|i?glob)=)(?!!)(.+)$/;
@@ -52,10 +54,19 @@ function isSecretFile(word: string): boolean {
   return isSensitivePath(word) && /secrets?[^/]*\.ya?ml[^/]*$/i.test(word);
 }
 
-function isQuietSearch(words: readonly string[]): boolean {
-  return words.some(
-    (word) => QUIET_SEARCH.test(word) || (/^-[A-Za-z]+$/.test(word) && /[clq]/.test(word)),
-  );
+function toShortOptions(word: string): string {
+  return SHORT_OPTIONS.exec(word)?.[0] ?? '';
+}
+
+function isQuietSearch(command: string, words: readonly string[]): boolean {
+  // rg 的 -L 是跟随软链接，照样打印
+  const quiet = command === 'rg' ? /[clq]/ : /[clqL]/;
+  return words.some((word) => QUIET_SEARCH.test(word) || quiet.test(toShortOptions(word)));
+}
+
+/** 后一个词是它的值 */
+function doesTakeNextWord(word: string): boolean {
+  return VALUE_OPTION.test(word) || (toShortOptions(word) === word && /[eft]$/.test(word));
 }
 
 /** 搜索命令读的文件：去掉选项、-C 3 这类数字和搜索词 */
@@ -68,11 +79,13 @@ function findSearchedFiles(words: readonly string[]): string[] {
       globs.push(word.startsWith('!') ? '' : word);
     } else if (word.startsWith('-')) {
       globs.push(GLOB.exec(word)?.[1] ?? '');
-    } else if (!VALUE_OPTION.test(previous) && !/^\d+$/.test(word)) {
+    } else if (!doesTakeNextWord(previous) && !/^\d+$/.test(word)) {
       names.push(word);
     }
   }
-  const hasPattern = words.some((word) => PATTERN_OPTION.test(word));
+  const hasPattern = words.some(
+    (word) => PATTERN_OPTION.test(word) || /[ef]$/.test(toShortOptions(word)),
+  );
   return [...globs, ...names.slice(hasPattern ? 0 : 1)];
 }
 
@@ -80,11 +93,15 @@ function doesGitPrint(words: readonly string[]): boolean {
   const from = words.findIndex((word) => GIT_PRINTERS.has(word));
   const rest = words.slice(from + 1);
   if (words[from] === 'grep') {
-    return findSearchedFiles(rest).some((word) => isSecretFile(word)) && !isQuietSearch(rest);
+    return (
+      findSearchedFiles(rest).some((word) => isSecretFile(word)) && !isQuietSearch('grep', rest)
+    );
   }
   // 又要统计又要正文时，正文照样打印
   const hasPatch = rest.some((word) => GIT_PATCH.test(word));
-  const isSummary = words[from] === 'log' || rest.some((word) => GIT_SUMMARY.test(word));
+  const isSummary =
+    words[from] === 'log' ||
+    (words[from] !== 'blame' && rest.some((word) => GIT_SUMMARY.test(word)));
   return from !== -1 && rest.some((word) => isSecretFile(word)) && (hasPatch || !isSummary);
 }
 
@@ -100,7 +117,8 @@ function hasKubectlContent(words: readonly string[]): boolean {
 function doesKubectlPrint(words: readonly string[]): boolean {
   const hasFile = words.some((word) => isSecretFile(word.replace(/^(?:-f|--filename)=?/, '')));
   const isSecret =
-    words.includes('get') &&
+    // create 的内容来自命令自己
+    !words.includes('create') &&
     words.some((word) => /^(?:[\w.,]+,)?secrets?(?:\.v1\.?)?(?:[/,].*)?$/i.test(word));
   return (hasFile && words.includes('diff')) || ((hasFile || isSecret) && hasKubectlContent(words));
 }
@@ -119,7 +137,7 @@ function doesStagePrint(stage: string): boolean {
   const isSearch = SEARCHERS.test(command);
   const files = isSearch ? findSearchedFiles(rest) : rest;
   const isQuiet = isSearch
-    ? isQuietSearch(rest)
+    ? isQuietSearch(command, rest)
     : rest.some((word) => QUIET_OPTIONS[command]?.test(word) === true);
   return READERS.has(command) && !isQuiet && files.some((word) => isSecretFile(word));
 }
@@ -130,7 +148,7 @@ function doesPipelinePrint(pipeline: string): boolean {
   const [sink = '', ...rest] = splitWords(last);
   const isSink =
     SINKS.test(sink) ||
-    (SEARCHERS.test(sink) && isQuietSearch(rest)) ||
+    (SEARCHERS.test(sink) && isQuietSearch(sink, rest)) ||
     (sink === 'kubectl' &&
       rest.some((word) => /^(?:apply|create|replace)$/.test(word)) &&
       !hasKubectlContent(rest));
@@ -153,11 +171,18 @@ function dropHeredocs(command: string): string {
     .join('\n');
 }
 
-/** 引号里的空格与符号不是命令的分隔，换掉后每段引号正好是一个参数；里面有 $( ) 的照样会执行 */
+/** 引号里的空格与符号不是命令的分隔，换掉后每段引号正好是一个参数；里面有 $( ) 的照样会执行，原样留着 */
 function flattenQuoted(quoted: string): string {
-  return quoted.startsWith('"') && /\$\(|`/.test(quoted)
-    ? quoted.slice(1, -1)
-    : quoted.slice(1, -1).replaceAll(/[\s"'`<>|&;(){}]/g, '_');
+  const text = quoted.slice(1, -1);
+  const parts = quoted.startsWith('"') ? text.split(/(\$\([^()]*\)|`[^`]*`)/) : [text];
+  // 奇数项是 $( )。套了几层的分不清哪里结束，整段留着
+  const isNested =
+    quoted.startsWith('"') && parts.some((part, index) => index % 2 === 0 && /\$\(|`/.test(part));
+  return isNested
+    ? text
+    : parts
+        .map((part, index) => (index % 2 === 0 ? part.replaceAll(/[\s"'`<>|&;(){}]/g, '_') : part))
+        .join('');
 }
 
 function doesCommandPrint(command: string): boolean {
@@ -167,7 +192,9 @@ function doesCommandPrint(command: string): boolean {
     // echo k=$( ) 会打印，不是赋值
     .replaceAll(/\b(?:echo|printf)\s[^\n;&|]*/g, (words) => words.replaceAll('=', ' '))
     // 存进变量的、整组写进文件的，不打印
-    .replaceAll(/(?<=\w\+?=\(?)\$\([^()]*\)/g, '')
+    .replaceAll(/\w\+?=\(?(?:\$\([^()]*\)|[^\s();&|])*/g, (assignment) =>
+      assignment.replaceAll(/\$\([^()]*\)/g, ''),
+    )
     .replaceAll(/[({][^(){}]*[)}](?=\s*[1&]?>{1,2}\|?\s*[^\s&])/g, '');
   return plain.split(/&&|\|\||[;\n(){}]|(?<![>&])&(?![>&\d])/).some((part) => {
     return doesPipelinePrint(part.trim());
