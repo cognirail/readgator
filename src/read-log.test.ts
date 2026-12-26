@@ -6,7 +6,8 @@ import path from 'node:path';
 import { test } from 'node:test';
 
 import { OriginalLines } from './original-lines.ts';
-import { describeValue, ReadLog, type ReadRecord } from './read-log.ts';
+import readGator from './pi.ts';
+import { describeWithEnds, ReadLog, type ReadRecord, toToolRecord } from './read-log.ts';
 import { FAKE_TOKEN, MASKED_TOKEN, MASKED_VALUE, PLAIN_PASSWORD } from './testing/fake-secret.ts';
 
 const ROOT = path.join(import.meta.dirname, '..');
@@ -16,24 +17,57 @@ function makeDirectory(): string {
   return mkdtempSync(path.join(tmpdir(), 'readgator-log-'));
 }
 
-void test('值只写几位、有哪些字符、头尾各几个；不到 8 位的不露', () => {
-  assert.equal(describeValue('Abcdefgh12345678'), '<16 位：小写+大写+数字，Ab…78>');
-  assert.equal(describeValue(FAKE_TOKEN), '<40 位：小写+大写+数字+符号，ghp_…3zA5>');
-  assert.equal(describeValue('1234567'), '<7 位：数字>');
+void test('头尾各最多 4 个、合计不超过四分之一，不到 8 位的不露', () => {
+  assert.equal(describeWithEnds('1234567'), '<7 位：数字>');
+  assert.equal(describeWithEnds('12345678'), '<8 位：数字，1…8>');
+  assert.equal(describeWithEnds('123456789012345'), '<15 位：数字，1…5>');
+  assert.equal(describeWithEnds('Abcdefgh12345678'), '<16 位：小写+大写+数字，Ab…78>');
+  assert.equal(describeWithEnds('1234567890123456789012345678901'), '<31 位：数字，123…901>');
+  assert.equal(describeWithEnds(FAKE_TOKEN), '<40 位：小写+大写+数字+符号，ghp_…3zA5>');
+  assert.equal(describeWithEnds('YWJjZGVmZ2hpams='), '<16 位：小写+大写+数字+符号，YW…s=>');
+});
+
+void test('不是单独一个值的不露头尾：连名字带值，或中间有空白、冒号', () => {
+  assert.equal(describeWithEnds('MY_VERY_LONG_SETTING_NAME=1234'), '<30 位：大写+数字+符号>');
+  assert.equal(describeWithEnds('first line of a long value'), '<26 位：小写+符号>');
+  assert.equal(describeWithEnds('scheme://user:word@host/path'), '<28 位：小写+符号>');
 });
 
 void test('给了原文，遮过的行写上每个值的样子', () => {
   const originals = new OriginalLines();
   originals.push(`GH=${FAKE_TOKEN}\n"db": "${PLAIN_PASSWORD}",\n`);
-  originals.push(`PIN=1234567\nOLD=${MASKED_TOKEN}\n`);
+  originals.push(`PIN=1234567\nOLD=${MASKED_TOKEN}\n.env:5:- LONG_SETTING_NAME=1234\n`);
   const log = new ReadLog();
   log.add(`GH=${MASKED_TOKEN}\n"db": ${MASKED_VALUE}\n`, originals);
-  log.add(`PIN=${MASKED_VALUE}\nOLD=${MASKED_TOKEN}\n`, originals);
+  log.add(`PIN=${MASKED_VALUE}\nOLD=${MASKED_TOKEN}\n.env:5:${MASKED_VALUE}\n`, originals);
   assert.deepEqual(log.toRecord('claude', 'Bash', '').maskedLines, [
     `GH=${MASKED_TOKEN}<40 位：小写+大写+数字+符号，ghp_…3zA5>`,
     `"db": ${MASKED_VALUE}<21 位：小写+符号，co…ry>`,
     `PIN=${MASKED_VALUE}<7 位：数字>`,
     `OLD=${MASKED_TOKEN}<原文就是占位符>`,
+    `.env:5:${MASKED_VALUE}<24 位：大写+数字+符号>`,
+  ]);
+});
+
+void test('没遮的值只认出半截时不露头尾：剩下那半截原样留着', () => {
+  const log = new ReadLog();
+  log.add('DB_PASSWORD=12345678$abcdefg');
+  assert.deepEqual(log.toRecord('claude', 'Bash', '').candidateLines, [
+    'DB_PASSWORD=<8 位：数字>$abcdefg',
+  ]);
+});
+
+void test('工具结果：每个字符串对着自己的原文；数目对不上就不写头尾', () => {
+  const input = { file_path: '/a/notes.txt' };
+  const original = { content: [{ text: `GH=${FAKE_TOKEN}` }, { text: `x: ${FAKE_TOKEN}` }] };
+  const masked = { content: [{ text: `GH=${MASKED_TOKEN}` }, { text: `x: ${MASKED_TOKEN}` }] };
+  assert.deepEqual(toToolRecord('pi', 'read', input, original, masked).maskedLines, [
+    `GH=${MASKED_TOKEN}<40 位：小写+大写+数字+符号，ghp_…3zA5>`,
+    `x: ${MASKED_TOKEN}<40 位：小写+大写+数字+符号，ghp_…3zA5>`,
+  ]);
+  assert.deepEqual(toToolRecord('pi', 'read', input, `GH=${FAKE_TOKEN}`, masked).maskedLines, [
+    `GH=${MASKED_TOKEN}`,
+    `x: ${MASKED_TOKEN}`,
   ]);
 });
 
@@ -54,7 +88,7 @@ void test('记次数和行', () => {
 void test('命令里的密钥也不留', () => {
   const command = `curl -H 'x: ${FAKE_TOKEN}' --data password=${PLAIN_PASSWORD}`;
   const { source } = new ReadLog().toRecord('claude', 'Bash', command);
-  assert.equal(source, `curl -H 'x: ${MASKED_TOKEN}' --data password=<21 位：小写+符号，co…ry>`);
+  assert.equal(source, `curl -H 'x: ${MASKED_TOKEN}' --data password=<21 位：小写+符号>`);
 });
 
 function runShell(command: string, directory: string): string {
@@ -71,7 +105,7 @@ void test('遮过的行里，没有名字的长串也不留', () => {
   const log = new ReadLog();
   log.add(`GH=${MASKED_TOKEN} ${PLAIN_PASSWORD}`);
   assert.deepEqual(log.toRecord('claude', 'Bash', '').maskedLines, [
-    `GH=${MASKED_TOKEN} <21 位：小写+符号，co…ry>`,
+    `GH=${MASKED_TOKEN} <21 位：小写+符号>`,
   ]);
 });
 
@@ -86,6 +120,31 @@ void test('日志写不成时命令照常', () => {
   writeFileSync(path.join(directory, 'public.pem'), 'broken');
   assert.equal(runShell('echo ok', directory), 'ok\n');
 });
+
+/** 像 Pi 那样调扩展的 tool_result，日志写到 directory */
+function recordWithPi(directory: string, content: string): void {
+  const handlers = new Map<string, (event: object) => unknown>();
+  readGator({
+    on(name: string, handler: (event: never) => unknown): void {
+      handlers.set(name, handler as (event: object) => unknown);
+    },
+  });
+  const before = process.env.READGATOR_STATE_DIR;
+  process.env.READGATOR_STATE_DIR = directory;
+  try {
+    handlers.get('tool_result')?.({
+      toolName: 'read',
+      input: { file_path: '/a/notes.txt' },
+      content,
+    });
+  } finally {
+    if (before === undefined) {
+      delete process.env.READGATOR_STATE_DIR;
+    } else {
+      process.env.READGATOR_STATE_DIR = before;
+    }
+  }
+}
 
 const hasEnclave =
   process.platform === 'darwin' && process.arch === 'arm64' && existsSync('/usr/bin/swift');
@@ -106,11 +165,12 @@ void test('写进去的是密文，用本机私钥解得开；过期的日志会
     tool_response: `DB=${PLAIN_PASSWORD}`,
   };
   spawnSync(path.join(ROOT, 'bin/hook'), ['codex', 'after'], { env, input: JSON.stringify(event) });
+  recordWithPi(directory, `GH=${FAKE_TOKEN}`);
 
   const logs = readdirSync(directory).filter((name) => name.startsWith('reads-'));
   assert.equal(logs.length, 1);
   const text = readFileSync(path.join(directory, logs[0] ?? ''), 'utf8');
-  assert.match(text, /^(?:[\w+/=]+\n){2}$/);
+  assert.match(text, /^(?:[\w+/=]+\n){3}$/);
 
   const opened = spawnSync('/usr/bin/swift', [ENCLAVE, 'open', directory], { encoding: 'utf8' });
   assert.equal(opened.status, 0, opened.stderr);
@@ -132,6 +192,12 @@ void test('写进去的是密文，用本机私钥解得开；过期的日志会
         tool: 'Read',
         source: '/a/.env',
         maskedLines: [`DB=${MASKED_VALUE}<21 位：小写+符号，co…ry>`],
+      },
+      {
+        agent: 'pi',
+        tool: 'read',
+        source: '/a/notes.txt',
+        maskedLines: [`GH=${MASKED_TOKEN}<40 位：小写+大写+数字+符号，ghp_…3zA5>`],
       },
     ],
   );

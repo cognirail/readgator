@@ -7,35 +7,58 @@ import { findPlaceholders, HIDDEN_RULE_ID } from './gator-rules/index.ts';
 const LOOKAHEAD = 100;
 /** 遮盖最多攒 8MB 再放出；原文排到这么多还没对上，后面就不再对 */
 const MAX_QUEUED = 16 * 1024 * 1024;
+/** 每行另算这么多：很短的行，占内存的主要是字符串对象本身 */
+const LINE_COST = 64;
 
 /** 遮盖认出搜索结果时会去掉颜色码，两边都去掉再比 */
 function toPlain(line: string): string {
   return line.includes('\u{1B}') ? stripVTControlCharacters(line) : line;
 }
 
-/** original 是不是 pieces 中间夹着值拼成的；是就返回各个值，没有占位符时要整行相同 */
+/**
+ * original 是不是 pieces 中间夹着值拼成的；不是就返回 undefined，是就返回各个值，没有占位符时要整行相同。
+ * 中间的文字从左找最靠前的、从右找最靠后的，两种切法相同才算数：值里也有这段文字时分不清从哪里切，
+ * 这时是这一行、但值拿不到，返回空数组。
+ */
 function splitValues(original: string, pieces: readonly string[]): string[] | undefined {
-  const [first = '', ...rest] = pieces;
-  if (!original.startsWith(first)) {
-    return undefined;
-  }
-  if (rest.length === 0) {
+  const first = pieces[0] ?? '';
+  if (pieces.length === 1) {
     return original === first ? [] : undefined;
   }
-  const values: string[] = [];
+  const middle = pieces.slice(1, -1);
+  const end = original.length - (pieces.at(-1) ?? '').length;
+  if (!original.startsWith(first) || !original.endsWith(pieces.at(-1) ?? '')) {
+    return undefined;
+  }
+  const starts: number[] = [];
   let from = first.length;
-  for (const [index, piece] of rest.entries()) {
-    const isLast = index === rest.length - 1;
-    const tail = original.endsWith(piece) ? original.length - piece.length : -1;
-    const at = isLast ? tail : original.indexOf(piece, from + 1);
+  for (const piece of middle) {
     // 值不能是空的
-    if (at <= from) {
+    const at = original.indexOf(piece, from + 1);
+    if (at === -1) {
       return undefined;
     }
-    values.push(original.slice(from, at));
+    starts.push(at);
     from = at + piece.length;
   }
-  return values;
+  if (from >= end) {
+    return undefined;
+  }
+  let until = end;
+  for (let index = middle.length - 1; index >= 0; index--) {
+    const length = middle[index]?.length ?? 0;
+    if (original.lastIndexOf(middle[index] ?? '', until - 1 - length) !== starts[index]) {
+      return [];
+    }
+    until = starts[index] ?? 0;
+  }
+  const values: string[] = [];
+  let cursor = first.length;
+  for (const [index, at] of starts.entries()) {
+    values.push(original.slice(cursor, at));
+    cursor = at + (middle[index]?.length ?? 0);
+  }
+  return [...values, original.slice(cursor, end)];
 }
 
 /** 一份输出用同一个：原文先到，遮过的行后到，顺序相同 */
@@ -48,9 +71,16 @@ export class OriginalLines {
   private queued = 0;
   private isOff = false;
 
+  private stop(): void {
+    this.lines = [];
+    this.from = 0;
+    this.open = '';
+    this.isOff = true;
+  }
+
   private skipTo(index: number): void {
     for (const line of this.lines.slice(this.from, index)) {
-      this.queued -= line.length;
+      this.queued -= line.length + LINE_COST;
     }
     this.from = index;
   }
@@ -62,17 +92,21 @@ export class OriginalLines {
     const [first = '', ...rest] = text.split('\n');
     const parts = [this.open + first, ...rest];
     this.open = parts.pop() ?? '';
-    // 空行两边都不看
-    const added = parts.map((line) => toPlain(line)).filter((line) => line.trim() !== '');
-    this.lines = [...this.lines.slice(this.from), ...added];
-    this.from = 0;
-    for (const line of added) {
-      this.queued += line.length;
+    // 对上的行占到一半再清掉：每次都清，排着很多行时就是每来一块搬一遍
+    if (this.from > 0 && this.from * 2 >= this.lines.length) {
+      this.lines = this.lines.slice(this.from);
+      this.from = 0;
+    }
+    for (const part of parts) {
+      const line = toPlain(part);
+      // 空行两边都不看
+      if (line.trim() !== '') {
+        this.lines.push(line);
+        this.queued += line.length + LINE_COST;
+      }
     }
     if (this.queued + this.open.length > MAX_QUEUED) {
-      this.lines = [];
-      this.open = '';
-      this.isOff = true;
+      this.stop();
     }
   }
 
@@ -83,21 +117,28 @@ export class OriginalLines {
   take(masked: string): string[] | undefined {
     const line = toPlain(masked);
     const found = findPlaceholders(line);
-    // 整段隐藏的没有对应的那一行
-    const isHidden = found.some(({ ruleId }) => ruleId === HIDDEN_RULE_ID);
-    if (isHidden || this.isOff || line.trim() === '') {
+    // 整段隐藏之后不会再有输出，也没有哪一行和它对应
+    if (found.some(({ ruleId }) => ruleId === HIDDEN_RULE_ID)) {
+      this.stop();
+    }
+    if (this.isOff || line.trim() === '') {
       return undefined;
     }
     const pieces = [
       ...found.map(({ start }, index) => line.slice(found[index - 1]?.end ?? 0, start)),
       line.slice(found.at(-1)?.end ?? 0),
     ];
+    // 整行只剩占位符：原文哪一行都对得上，认不出是不是它。往前走一行，不给值
+    if (pieces.every((piece) => piece.trim() === '')) {
+      this.skipTo(Math.min(this.from + 1, this.lines.length));
+      return undefined;
+    }
     const end = Math.min(this.lines.length, this.from + LOOKAHEAD);
     for (let index = this.from; index < end; index++) {
       const values = splitValues(this.lines[index] ?? '', pieces);
       if (values !== undefined) {
         this.skipTo(index + 1);
-        return values;
+        return values.length === found.length ? values : undefined;
       }
     }
     const last = end === this.lines.length ? splitValues(toPlain(this.open), pieces) : undefined;
@@ -105,6 +146,6 @@ export class OriginalLines {
       this.skipTo(end);
       this.open = '';
     }
-    return last;
+    return last?.length === found.length ? last : undefined;
   }
 }
