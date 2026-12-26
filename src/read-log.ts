@@ -60,7 +60,7 @@ const SINGLE_VALUE = /^[^\s=:,;|]+={0,2}$/;
 
 /**
  * 抽查时靠它判断是不是真密钥：几位、有哪些字符，是单独一个值时再加头尾各几个字符。
- * 只用在占位符的原值上：没遮的值没人替它划过边界，认出的可能只是半截。
+ * 传进来的要是整个值：只是值的半截时，剩下那半截还留在行里，合起来就超过四分之一了。
  */
 export function describeWithEnds(value: string): string {
   const shown = SINGLE_VALUE.test(value) ? Math.min(MAX_SHOWN, Math.floor(value.length / 8)) : 0;
@@ -70,8 +70,32 @@ export function describeWithEnds(value: string): string {
   );
 }
 
-function describeUnmasked(value: string): string {
-  return findPlaceholders(value).length > 0 ? value : describeValue(value);
+function describeUnmasked(value: string, hasEnds = false): string {
+  if (findPlaceholders(value).length > 0) {
+    return value;
+  }
+  return hasEnds ? describeWithEnds(value) : describeValue(value);
+}
+
+/** 收尾的引号后面是这些才算完：行尾、空白、逗号分号、右括号 */
+const AFTER_CLOSING_QUOTE = /^[\s,;)}\]]?$/;
+
+/**
+ * 没遮的值认全了没有。没人替它划过边界：ASSIGNMENT 遇到空白、引号、$ 这些就停，停下的地方不一定是值的结尾。
+ * separator 是名字和值之间的那段，rest 是值后面到行尾的内容。
+ * 有引号的值要紧跟同一种引号；没引号的值要一直到行尾，行尾可以是包着整个赋值的那层引号。
+ */
+export function isWholeValue(separator: string, value: string, rest: string): boolean {
+  // 后面那个引号是转义的，值还没完
+  if (value.endsWith('\\')) {
+    return false;
+  }
+  const quote = separator.at(-1) ?? '';
+  if (quote === '"' || quote === "'") {
+    return rest.startsWith(quote) && AFTER_CLOSING_QUOTE.test(rest.charAt(1));
+  }
+  const tail = rest.trim();
+  return tail === '' || ((tail === '"' || tail === "'") && rest.startsWith(tail));
 }
 
 const QUOTES = new Set(['"', "'", '`']);
@@ -111,13 +135,21 @@ function withOriginals(line: string, values: readonly string[] | undefined): str
 /** 后面跟着等号或冒号的是名字；base64 结尾的等号除外 */
 const AFTER_NAME = /^["']? {0,3}(?::|=[^\s=])/;
 
-/** 去掉一行里可能是密钥的值 */
-function hideValues(line: string, longWord = LONG_WORD): string {
+/**
+ * 去掉一行里可能是密钥的值。hasEnds：名字像密钥的值认全了就写上头尾，样本行用；命令不用。
+ * 没有名字的长串从不写头尾。
+ */
+function hideValues(line: string, longWord = LONG_WORD, hasEnds = false): string {
   return line
     .slice(0, MAX_SCANNED)
-    .replaceAll(ASSIGNMENT, (whole, name: string, separator: string, value: string) =>
-      SECRET_NAME.test(name) ? name + separator + describeUnmasked(value) : whole,
-    )
+    .replaceAll(ASSIGNMENT, (whole, name: string, separator: string, value: string, at: number) => {
+      if (!SECRET_NAME.test(name)) {
+        return whole;
+      }
+      // 值后面的内容从整行里取：只扫了开头一段，值可能正好被截在那里
+      const isWhole = hasEnds && isWholeValue(separator, value, line.slice(at + whole.length));
+      return name + separator + describeUnmasked(value, isWhole);
+    })
     .replaceAll(longWord, (word, offset: number, whole: string) => {
       const next = whole.slice(offset + word.length, offset + word.length + 6);
       return AFTER_NAME.test(next) ? word : describeUnmasked(word);
@@ -166,12 +198,12 @@ export class ReadLog {
       }
       const values = originals?.take(line);
       if (placeholders.length > 0 && this.maskedLines.size < MAX_SAMPLES) {
-        this.maskedLines.add(withOriginals(hideValues(line), values));
+        this.maskedLines.add(withOriginals(hideValues(line, LONG_WORD, true), values));
       }
       if (isMissCandidate(line)) {
         this.candidates++;
         if (this.candidateLines.size < MAX_SAMPLES) {
-          this.candidateLines.add(hideValues(line));
+          this.candidateLines.add(hideValues(line, LONG_WORD, true));
         }
       }
     }

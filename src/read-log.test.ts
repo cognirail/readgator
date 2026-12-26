@@ -7,7 +7,13 @@ import { test } from 'node:test';
 
 import { OriginalLines } from './original-lines.ts';
 import readGator from './pi.ts';
-import { describeWithEnds, ReadLog, type ReadRecord, toToolRecord } from './read-log.ts';
+import {
+  describeWithEnds,
+  isWholeValue,
+  ReadLog,
+  type ReadRecord,
+  toToolRecord,
+} from './read-log.ts';
 import { FAKE_TOKEN, MASKED_TOKEN, MASKED_VALUE, PLAIN_PASSWORD } from './testing/fake-secret.ts';
 
 const ROOT = path.join(import.meta.dirname, '..');
@@ -73,9 +79,71 @@ void test('记次数和行', () => {
   assert.equal(candidates, 2);
   assert.deepEqual(maskedLines, [`GH=${MASKED_TOKEN}`, `DB=${MASKED_VALUE}`]);
   assert.deepEqual(candidateLines, [
-    'DB_PASSWORD=<21 位：小写+符号>',
-    '"apiKey": "<16 位：小写+大写+数字>"',
+    'DB_PASSWORD=<21 位：小写+符号，co…ry>',
+    '"apiKey": "<16 位：小写+大写+数字，Ab…78>"',
   ]);
+});
+
+void test('没遮的值认全了没有：没引号的要到行尾，有引号的要紧跟同一种引号', () => {
+  // 参数依次是：名字和值之间的那段、认出的值、值后面的内容
+  assert.equal(isWholeValue('=', 'abcdefgh', ''), true);
+  assert.equal(isWholeValue(': ', 'abcdefgh', ' \r'), true);
+  assert.equal(isWholeValue('="', 'abcdefgh', '"'), true);
+  assert.equal(isWholeValue("='", 'abcdefgh', "'  # 备注"), true);
+  assert.equal(isWholeValue('": "', 'abcdefgh', '",'), true);
+  assert.equal(isWholeValue('":"', 'abcdefgh', '"}'), true);
+  // 整个赋值外面还有一层引号
+  assert.equal(isWholeValue('=', 'abcdefgh', '"'), true);
+
+  // 引号里有空格、有另一种引号，引号后面还连着字
+  assert.equal(isWholeValue('="', 'abcdefgh', ' more"'), false);
+  assert.equal(isWholeValue('="', 'abcdefgh', `'more"`), false);
+  assert.equal(isWholeValue('="', 'abcdefgh', '"more'), false);
+  // 引号是转义的，或者一直没合上
+  assert.equal(isWholeValue('="', 'abcdefgh\\', '"more"'), false);
+  assert.equal(isWholeValue('="', 'abcdefgh', ''), false);
+  // 没引号，后面还有内容
+  assert.equal(isWholeValue('=', 'abcdefgh', ' more'), false);
+  assert.equal(isWholeValue('=', 'abcdefgh', '"more'), false);
+  assert.equal(isWholeValue('=', 'abcdefgh', '" more'), false);
+  assert.equal(isWholeValue('=', 'abcdefgh', '$more'), false);
+  assert.equal(isWholeValue('=', 'abcdefgh', 'more'), false);
+});
+
+/** 一行没遮的内容在日志里写成什么样 */
+function toCandidateLine(line: string): string | undefined {
+  const log = new ReadLog();
+  log.add(line);
+  return log.toRecord('claude', 'Bash', '').candidateLines[0];
+}
+
+void test('没遮的值认全了才写头尾', () => {
+  const ends = '<21 位：小写+符号，co…ry>';
+  assert.equal(
+    toCandidateLine(`export API_TOKEN=${PLAIN_PASSWORD} \r`),
+    `export API_TOKEN=${ends}`,
+  );
+  assert.equal(toCandidateLine(`API_TOKEN='${PLAIN_PASSWORD}'  `), `API_TOKEN='${ends}'`);
+  assert.equal(toCandidateLine(`"api_token":"${PLAIN_PASSWORD}"}`), `"api_token":"${ends}"}`);
+  assert.equal(toCandidateLine(`echo "api_token=${PLAIN_PASSWORD}"`), `echo "api_token=${ends}"`);
+});
+
+void test('没遮的值不写头尾：只认出半截、不是单独一个值、或只看到行的开头一段', () => {
+  const plain = '<21 位：小写+符号>';
+  assert.equal(toCandidateLine(`API_TOKEN="${PLAIN_PASSWORD} more"`), `API_TOKEN="${plain} more"`);
+  assert.equal(
+    toCandidateLine(`curl --data api_token=${PLAIN_PASSWORD} -v`),
+    `curl --data api_token=${plain} -v`,
+  );
+  assert.equal(
+    toCandidateLine(`API_TOKEN=${PLAIN_PASSWORD}:${PLAIN_PASSWORD}`),
+    'API_TOKEN=<43 位：小写+符号>',
+  );
+  // 只扫每行开头 5000 个字符，值正好被截在那里
+  assert.equal(
+    toCandidateLine(`${' '.repeat(4973)}API_TOKEN=${PLAIN_PASSWORD}${PLAIN_PASSWORD}`),
+    'API_TOKEN=<17 位：小写+符号>',
+  );
 });
 
 void test('命令里的密钥也不留', () => {
