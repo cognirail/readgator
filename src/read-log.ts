@@ -53,12 +53,15 @@ function describeValue(value: string, ends = ''): string {
 /** 头尾各露几个字符：最多 4 个，两头合计不超过四分之一，所以不到 8 位的不露 */
 const MAX_SHOWN = 4;
 /**
- * 中间没有空白、等号、冒号的才当成单独一个值，结尾可以有 base64 补位的等号。
- * 整行遮掉的会连名字带值（NAME=1234），照样露头尾会把短值整个露出来。
+ * 中间没有空白和分隔符（= : , ; |）的才当成单独一个值，结尾可以有 base64 补位的等号。
+ * 整行遮掉的会连名字带值（NAME=1234、name,1234），照样露头尾会把短值整个露出来。
  */
-const SINGLE_VALUE = /^[^\s=:]+={0,2}$/;
+const SINGLE_VALUE = /^[^\s=:,;|]+={0,2}$/;
 
-/** 抽查时靠它判断是不是真密钥：几位、有哪些字符，是单独一个值时再加头尾各几个字符 */
+/**
+ * 抽查时靠它判断是不是真密钥：几位、有哪些字符，是单独一个值时再加头尾各几个字符。
+ * 只用在占位符的原值上：没遮的值没人替它划过边界，认出的可能只是半截。
+ */
 export function describeWithEnds(value: string): string {
   const shown = SINGLE_VALUE.test(value) ? Math.min(MAX_SHOWN, Math.floor(value.length / 8)) : 0;
   return describeValue(
@@ -67,11 +70,8 @@ export function describeWithEnds(value: string): string {
   );
 }
 
-function describeUnmasked(value: string, hasEnds = false): string {
-  if (findPlaceholders(value).length > 0) {
-    return value;
-  }
-  return hasEnds ? describeWithEnds(value) : describeValue(value);
+function describeUnmasked(value: string): string {
+  return findPlaceholders(value).length > 0 ? value : describeValue(value);
 }
 
 const QUOTES = new Set(['"', "'", '`']);
@@ -111,24 +111,13 @@ function withOriginals(line: string, values: readonly string[] | undefined): str
 /** 后面跟着等号或冒号的是名字；base64 结尾的等号除外 */
 const AFTER_NAME = /^["']? {0,3}(?::|=[^\s=])/;
 
-/** 值到这里就完了：行尾、空白或引号 */
-const AFTER_WHOLE_VALUE = /^[\s"'`]?$/;
-
-/**
- * 去掉一行里可能是密钥的值。hasEnds：名字像密钥的值写上头尾，样本行用；命令和路径不用。
- * 没有名字的长串从不露头尾。
- */
-function hideValues(line: string, longWord = LONG_WORD, hasEnds = false): string {
-  const scanned = line.slice(0, MAX_SCANNED);
-  return scanned
-    .replaceAll(ASSIGNMENT, (whole, name: string, separator: string, value: string, at: number) => {
-      if (!SECRET_NAME.test(name)) {
-        return whole;
-      }
-      // 后面紧跟着别的字符，说明只认出了值的一段，剩下那段原样留着：这时再露头尾就超了
-      const isWhole = AFTER_WHOLE_VALUE.test(scanned.charAt(at + whole.length));
-      return name + separator + describeUnmasked(value, hasEnds && isWhole);
-    })
+/** 去掉一行里可能是密钥的值 */
+function hideValues(line: string, longWord = LONG_WORD): string {
+  return line
+    .slice(0, MAX_SCANNED)
+    .replaceAll(ASSIGNMENT, (whole, name: string, separator: string, value: string) =>
+      SECRET_NAME.test(name) ? name + separator + describeUnmasked(value) : whole,
+    )
     .replaceAll(longWord, (word, offset: number, whole: string) => {
       const next = whole.slice(offset + word.length, offset + word.length + 6);
       return AFTER_NAME.test(next) ? word : describeUnmasked(word);
@@ -177,12 +166,12 @@ export class ReadLog {
       }
       const values = originals?.take(line);
       if (placeholders.length > 0 && this.maskedLines.size < MAX_SAMPLES) {
-        this.maskedLines.add(withOriginals(hideValues(line, LONG_WORD, true), values));
+        this.maskedLines.add(withOriginals(hideValues(line), values));
       }
       if (isMissCandidate(line)) {
         this.candidates++;
         if (this.candidateLines.size < MAX_SAMPLES) {
-          this.candidateLines.add(hideValues(line, LONG_WORD, true));
+          this.candidateLines.add(hideValues(line));
         }
       }
     }

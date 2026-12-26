@@ -84,6 +84,15 @@ void test('原文分几次到，最后一行没有换行', () => {
   assert.deepEqual(lines.take(`DB=${MASKED_VALUE}`), [PLAIN_PASSWORD]);
 });
 
+void test('对上一大半之后再来新的原文，前后都对得上', () => {
+  const lines = linesOf('A=1\nB=2\nC=3\n');
+  assert.deepEqual(lines.take('A=1'), []);
+  assert.deepEqual(lines.take('B=2'), []);
+  lines.push(`DB=${PLAIN_PASSWORD}\n`);
+  assert.deepEqual(lines.take('C=3'), []);
+  assert.deepEqual(lines.take(`DB=${MASKED_VALUE}`), [PLAIN_PASSWORD]);
+});
+
 void test('对不上的行不给值：名字不同，或者值是空的', () => {
   assert.equal(linesOf('OTHER=12345678\n').take(`DB=${MASKED_VALUE}`), undefined);
   assert.equal(linesOf('DB=\n').take(`DB=${MASKED_VALUE}`), undefined);

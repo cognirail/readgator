@@ -27,8 +27,9 @@ void test('头尾各最多 4 个、合计不超过四分之一，不到 8 位的
   assert.equal(describeWithEnds('YWJjZGVmZ2hpams='), '<16 位：小写+大写+数字+符号，YW…s=>');
 });
 
-void test('不是单独一个值的不露头尾：连名字带值，或中间有空白、冒号', () => {
+void test('不是单独一个值的不露头尾：连名字带值，或中间有空白、分隔符', () => {
   assert.equal(describeWithEnds('MY_VERY_LONG_SETTING_NAME=1234'), '<30 位：大写+数字+符号>');
+  assert.equal(describeWithEnds('very_long_account_name,1234'), '<27 位：小写+数字+符号>');
   assert.equal(describeWithEnds('first line of a long value'), '<26 位：小写+符号>');
   assert.equal(describeWithEnds('scheme://user:word@host/path'), '<28 位：小写+符号>');
 });
@@ -46,14 +47,6 @@ void test('给了原文，遮过的行写上每个值的样子', () => {
     `PIN=${MASKED_VALUE}<7 位：数字>`,
     `OLD=${MASKED_TOKEN}<原文就是占位符>`,
     `.env:5:${MASKED_VALUE}<24 位：大写+数字+符号>`,
-  ]);
-});
-
-void test('没遮的值只认出半截时不露头尾：剩下那半截原样留着', () => {
-  const log = new ReadLog();
-  log.add('DB_PASSWORD=12345678$abcdefg');
-  assert.deepEqual(log.toRecord('claude', 'Bash', '').candidateLines, [
-    'DB_PASSWORD=<8 位：数字>$abcdefg',
   ]);
 });
 
@@ -80,8 +73,8 @@ void test('记次数和行', () => {
   assert.equal(candidates, 2);
   assert.deepEqual(maskedLines, [`GH=${MASKED_TOKEN}`, `DB=${MASKED_VALUE}`]);
   assert.deepEqual(candidateLines, [
-    'DB_PASSWORD=<21 位：小写+符号，co…ry>',
-    '"apiKey": "<16 位：小写+大写+数字，Ab…78>"',
+    'DB_PASSWORD=<21 位：小写+符号>',
+    '"apiKey": "<16 位：小写+大写+数字>"',
   ]);
 });
 
