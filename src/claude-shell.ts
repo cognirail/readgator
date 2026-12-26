@@ -2,10 +2,13 @@
 import { spawn } from 'node:child_process';
 import { closeSync, fstatSync, writeSync } from 'node:fs';
 import { constants } from 'node:os';
+import type { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { StringDecoder } from 'node:string_decoder';
 
 import { createFileLookup } from './file-lookup.ts';
-import { SecretStream, SensitiveFileStream } from './mask-stream.ts';
+import { type MaskStream, SecretStream, SensitiveFileStream } from './mask-stream.ts';
+import { OriginalLines } from './original-lines.ts';
 import { ReadLog, saveRead } from './read-log.ts';
 import { findRefusal } from './secret-read.ts';
 import { doesPrintSensitiveFile } from './sensitive-command.ts';
@@ -51,11 +54,20 @@ const toFile = createFileLookup(command);
 const outputMask = isSensitive ? new SensitiveFileStream() : new SecretStream(toFile);
 const errorMask = isErrorSensitive ? new SensitiveFileStream() : new SecretStream(toFile);
 const log = new ReadLog();
-for (const mask of [outputMask, errorMask]) {
-  mask.on('data', (chunk: Buffer) => {
-    log.add(chunk.toString('utf8'));
+/** 遮之前的原文也交给日志。要在接上遮盖之前登记：同一块内容，原文先到 */
+function watch(source: Readable, mask: MaskStream): OriginalLines {
+  const originals = new OriginalLines();
+  const decoder = new StringDecoder('utf8');
+  source.on('data', (chunk: Buffer) => {
+    originals.push(decoder.write(chunk));
   });
+  mask.on('data', (chunk: Buffer) => {
+    log.add(chunk.toString('utf8'), originals);
+  });
+  return originals;
 }
+const outputOriginals = watch(child.stdout, outputMask);
+const errorOriginals = watch(child.stderr, errorMask);
 const drained = Promise.all([
   pipeline(child.stdout, outputMask, process.stdout, { end: false }),
   pipeline(child.stderr, errorMask, process.stderr, { end: false }),
@@ -76,8 +88,8 @@ function reportExit(): void {
   }
   state.isReported = true;
   const [output, error] = [outputMask.takePending(), errorMask.takePending()];
-  log.add(output);
-  log.add(error);
+  log.add(output, outputOriginals);
+  log.add(error, errorOriginals);
   process.stdout.write(output);
   process.stderr.write(error);
   writeSync(EXIT_CODE_FD, `${String(exitCode)}\n`);

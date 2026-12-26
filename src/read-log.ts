@@ -14,6 +14,7 @@ import path from 'node:path';
 import { unwrapEval } from './file-lookup.ts';
 import { findPlaceholders, redact } from './gator-rules/index.ts';
 import { HIDDEN, mapStrings } from './mask.ts';
+import { OriginalLines } from './original-lines.ts';
 import { COMMAND_KEYS, PATH_KEYS, pickStrings, type ToolInput } from './tool-result.ts';
 
 /** 和 enclave.swift 里的一致 */
@@ -37,8 +38,11 @@ export function stateDirectory(): string {
   return process.env.READGATOR_STATE_DIR ?? path.join(homedir(), '.local/state/readgator');
 }
 
-/** 不写值，只写几位、有哪些字符 */
-function describeValue(value: string): string {
+/** 头尾各露几个字符：最多 4 个，两头合计不超过四分之一，所以不到 8 位的不露 */
+const MAX_SHOWN = 4;
+
+/** 不写整个值：几位、有哪些字符、头尾各几个字符 */
+export function describeValue(value: string): string {
   const kinds = [
     [/[a-z]/, '小写'],
     [/[A-Z]/, '大写'],
@@ -46,11 +50,47 @@ function describeValue(value: string): string {
     [/[^a-zA-Z\d]/, '符号'],
   ] as const;
   const found = kinds.filter(([pattern]) => pattern.test(value)).map(([, name]) => name);
-  return `<${String(value.length)} 位：${found.join('+')}>`;
+  const shown = Math.min(MAX_SHOWN, Math.floor(value.length / 8));
+  const ends = shown === 0 ? '' : `，${value.slice(0, shown)}…${value.slice(-shown)}`;
+  return `<${String(value.length)} 位：${found.join('+')}${ends}>`;
 }
 
 function describeUnmasked(value: string): string {
   return findPlaceholders(value).length > 0 ? value : describeValue(value);
+}
+
+const QUOTES = new Set(['"', "'", '`']);
+const AFTER_VALUE = new Set([...QUOTES, ',', ';']);
+
+/** 两头的空白、引号和行尾的逗号分号不算值：头尾那几个字符留给值本身 */
+function toBare(value: string): string {
+  const text = value.trim();
+  let start = 0;
+  while (QUOTES.has(text[start] ?? '')) {
+    start++;
+  }
+  let end = text.length;
+  while (end > start && AFTER_VALUE.has(text[end - 1] ?? '')) {
+    end--;
+  }
+  return text.slice(start, end);
+}
+
+/** 遮过的行里，每个占位符后面写上它原来的值是什么样 */
+function withOriginals(line: string, values: readonly string[] | undefined): string {
+  if (values === undefined) {
+    return line;
+  }
+  let output = '';
+  let from = 0;
+  // 行太长被截短时占位符会少几个，有几个写几个
+  for (const [index, { end }] of findPlaceholders(line).entries()) {
+    const value = toBare(values[index] ?? '');
+    const note = findPlaceholders(value).length > 0 ? '<原文就是占位符>' : describeValue(value);
+    output += line.slice(from, end) + (value === '' ? '' : note);
+    from = end;
+  }
+  return output + line.slice(from);
 }
 
 /** 后面跟着等号或冒号的是名字；base64 结尾的等号除外 */
@@ -102,14 +142,16 @@ export class ReadLog {
   private readonly maskedLines = new Set<string>();
   private readonly candidateLines = new Set<string>();
 
-  add(text: string): void {
+  /** originals 是这份输出遮之前的原文，给了才写得出每个值的头尾 */
+  add(text: string, originals?: OriginalLines): void {
     for (const line of text.split('\n')) {
       const placeholders = findPlaceholders(line);
       for (const { ruleId } of placeholders) {
         this.masked[ruleId] = (this.masked[ruleId] ?? 0) + 1;
       }
+      const values = originals?.take(line);
       if (placeholders.length > 0 && this.maskedLines.size < MAX_SAMPLES) {
-        this.maskedLines.add(hideValues(line));
+        this.maskedLines.add(withOriginals(hideValues(line), values));
       }
       if (isMissCandidate(line)) {
         this.candidates++;
@@ -181,19 +223,33 @@ export function saveRead(toRecord: () => ReadRecord): void {
   }
 }
 
-/** 一次工具调用；result 是遮过的 */
+function listStrings(value: unknown): string[] {
+  const found: string[] = [];
+  mapStrings(value, (text) => {
+    found.push(text);
+    return text;
+  });
+  return found;
+}
+
+/** 一次工具调用；original 是遮之前的结果，masked 是遮过的 */
 export function recordToolResult(
   agent: string,
   tool: string,
   input: ToolInput,
-  result: unknown,
+  original: unknown,
+  masked: unknown,
 ): void {
   saveRead(() => {
     const log = new ReadLog();
-    mapStrings(result, (text) => {
-      log.add(text);
-      return text;
-    });
+    const before = listStrings(original);
+    const after = listStrings(masked);
+    for (const [index, text] of after.entries()) {
+      // 遮盖不改结构，字符串一一对应；数目不同说明对不上，就不写头尾
+      const originals = before.length === after.length ? new OriginalLines() : undefined;
+      originals?.push(before[index] ?? '');
+      log.add(text, originals);
+    }
     const source = pickStrings(input, [...PATH_KEYS, ...COMMAND_KEYS])[0] ?? JSON.stringify(input);
     return log.toRecord(agent, tool, source);
   });

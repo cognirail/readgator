@@ -30,7 +30,7 @@ export default function readGator(pi: Pi): void {
         ? {}
         : { structuredContent: maskToolResult(input, structuredContent) }),
     };
-    recordToolResult('pi', toolName, input, masked.content);
+    recordToolResult('pi', toolName, input, content, masked.content);
     return masked;
   });
 }

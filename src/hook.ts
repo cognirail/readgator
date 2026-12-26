@@ -38,7 +38,7 @@ function denyCall(event: Json): Json {
 /** 遮盖并记进日志 */
 function mask(tool: unknown, input: ToolInput, result: unknown): unknown {
   const masked = maskToolResult(input, result);
-  recordToolResult(agent, String(tool), input, masked);
+  recordToolResult(agent, String(tool), input, result, masked);
   return masked;
 }
 
