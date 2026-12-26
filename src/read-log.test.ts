@@ -85,20 +85,27 @@ void test('记次数和行', () => {
 });
 
 void test('没遮的值认全了没有：没引号的要到行尾，有引号的要紧跟同一种引号', () => {
-  // 参数依次是：名字和值之间的那段、认出的值、值后面的内容
+  // 参数依次是：这一行里值前面的内容、认出的值、值后面的内容
   assert.equal(isWholeValue('=', 'abcdefgh', ''), true);
   assert.equal(isWholeValue(': ', 'abcdefgh', ' \r'), true);
   assert.equal(isWholeValue('="', 'abcdefgh', '"'), true);
   assert.equal(isWholeValue("='", 'abcdefgh', "'  # 备注"), true);
   assert.equal(isWholeValue('": "', 'abcdefgh', '",'), true);
   assert.equal(isWholeValue('":"', 'abcdefgh', '"}'), true);
+  assert.equal(isWholeValue('="', 'abcdefgh', '" user=bob'), true);
   // 整个赋值外面还有一层引号
-  assert.equal(isWholeValue('=', 'abcdefgh', '"'), true);
+  assert.equal(isWholeValue('echo "name=', 'abcdefgh', '"'), true);
 
+  // 前面没有开着的引号，行尾那个引号是值自己的
+  assert.equal(isWholeValue('=', 'abcdefgh', "'"), false);
+  assert.equal(isWholeValue('"a": "b", name=', 'abcdefgh', '"'), false);
   // 引号里有空格、有另一种引号，引号后面还连着字
   assert.equal(isWholeValue('="', 'abcdefgh', ' more"'), false);
   assert.equal(isWholeValue('="', 'abcdefgh', `'more"`), false);
   assert.equal(isWholeValue('="', 'abcdefgh', '"more'), false);
+  // 引号后面接着拼另一段
+  assert.equal(isWholeValue(' = "', 'abcdefgh', '" + "more";'), false);
+  assert.equal(isWholeValue(' = "', 'abcdefgh', '" "more"'), false);
   // 引号是转义的，或者一直没合上
   assert.equal(isWholeValue('="', 'abcdefgh\\', '"more"'), false);
   assert.equal(isWholeValue('="', 'abcdefgh', ''), false);
@@ -135,6 +142,11 @@ void test('没遮的值不写头尾：只认出半截、不是单独一个值、
     toCandidateLine(`curl --data api_token=${PLAIN_PASSWORD} -v`),
     `curl --data api_token=${plain} -v`,
   );
+  assert.equal(toCandidateLine(`API_TOKEN=${PLAIN_PASSWORD}'`), `API_TOKEN=${plain}'`);
+  assert.equal(
+    toCandidateLine(`const apiKey = "${PLAIN_PASSWORD}" + "tail";`),
+    `const apiKey = "${plain}" + "tail";`,
+  );
   assert.equal(
     toCandidateLine(`API_TOKEN=${PLAIN_PASSWORD}:${PLAIN_PASSWORD}`),
     'API_TOKEN=<43 位：小写+符号>',
@@ -165,8 +177,11 @@ function runShell(command: string, directory: string): string {
 void test('遮过的行里，没有名字的长串也不留', () => {
   const log = new ReadLog();
   log.add(`GH=${MASKED_TOKEN} ${PLAIN_PASSWORD}`);
+  // 同一行里没遮、名字像密钥的值，认全了照样写头尾
+  log.add(`GH=${MASKED_TOKEN} api_token=${PLAIN_PASSWORD}`);
   assert.deepEqual(log.toRecord('claude', 'Bash', '').maskedLines, [
     `GH=${MASKED_TOKEN} <21 位：小写+符号>`,
+    `GH=${MASKED_TOKEN} api_token=<21 位：小写+符号，co…ry>`,
   ]);
 });
 

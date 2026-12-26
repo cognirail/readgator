@@ -77,25 +77,39 @@ function describeUnmasked(value: string, hasEnds = false): string {
   return hasEnds ? describeWithEnds(value) : describeValue(value);
 }
 
-/** 收尾的引号后面是这些才算完：行尾、空白、逗号分号、右括号 */
-const AFTER_CLOSING_QUOTE = /^[\s,;)}\]]?$/;
+/** 收尾的引号后面可以直接跟这些 */
+const AFTER_CLOSING_QUOTE = new Set([',', ';', ')', '}', ']']);
+/** 隔着空白只认名字和注释开头；+ . 或另一个引号开头的是接着拼下一段，值还没完 */
+const NEXT_WORD = /^[\w#]/;
 
 /**
  * 没遮的值认全了没有。没人替它划过边界：ASSIGNMENT 遇到空白、引号、$ 这些就停，停下的地方不一定是值的结尾。
- * separator 是名字和值之间的那段，rest 是值后面到行尾的内容。
+ * before 是这一行里值前面的内容，rest 是值后面到行尾的内容。
  * 有引号的值要紧跟同一种引号；没引号的值要一直到行尾，行尾可以是包着整个赋值的那层引号。
  */
-export function isWholeValue(separator: string, value: string, rest: string): boolean {
+export function isWholeValue(before: string, value: string, rest: string): boolean {
   // 后面那个引号是转义的，值还没完
   if (value.endsWith('\\')) {
     return false;
   }
-  const quote = separator.at(-1) ?? '';
+  const quote = before.at(-1) ?? '';
   if (quote === '"' || quote === "'") {
-    return rest.startsWith(quote) && AFTER_CLOSING_QUOTE.test(rest.charAt(1));
+    const after = rest.slice(1);
+    const next = after.trimStart();
+    return (
+      rest.startsWith(quote) &&
+      (next === '' ||
+        AFTER_CLOSING_QUOTE.has(next.charAt(0)) ||
+        (next !== after && NEXT_WORD.test(next)))
+    );
   }
   const tail = rest.trim();
-  return tail === '' || ((tail === '"' || tail === "'") && rest.startsWith(tail));
+  if (tail === '') {
+    return true;
+  }
+  // 行尾只剩一个引号：前面有一个没合上的同种引号，它才是包着整个赋值的那层，否则是值自己的
+  const isOpenBefore = before.split(tail).length % 2 === 0;
+  return (tail === '"' || tail === "'") && rest.startsWith(tail) && isOpenBefore;
 }
 
 const QUOTES = new Set(['"', "'", '`']);
@@ -147,7 +161,9 @@ function hideValues(line: string, longWord = LONG_WORD, hasEnds = false): string
         return whole;
       }
       // 值后面的内容从整行里取：只扫了开头一段，值可能正好被截在那里
-      const isWhole = hasEnds && isWholeValue(separator, value, line.slice(at + whole.length));
+      const end = at + whole.length;
+      const isWhole =
+        hasEnds && isWholeValue(line.slice(0, end - value.length), value, line.slice(end));
       return name + separator + describeUnmasked(value, isWhole);
     })
     .replaceAll(longWord, (word, offset: number, whole: string) => {
