@@ -3,6 +3,7 @@ import { readFileSync, statSync } from 'node:fs';
 
 import { createFileLookup, splitWords, unquote, unwrapEval } from './file-lookup.ts';
 import { findPlaceholders, findSecrets, isSensitivePath } from './gator-rules/index.ts';
+import { hasNamedSecret } from './named-secret.ts';
 import { COMMAND_KEYS, PATH_KEYS, pickStrings, type ToolInput } from './tool-result.ts';
 
 const WRITE_TOOLS =
@@ -104,11 +105,11 @@ const MAX_CONFIG_BYTES = 1024 * 1024;
 
 function doesFileHaveSecret(file: string | undefined): boolean {
   try {
-    return (
-      file !== undefined &&
-      statSync(file).size <= MAX_CONFIG_BYTES &&
-      findSecrets(readFileSync(file, 'utf8')).findings.length > 0
-    );
+    if (file === undefined || statSync(file).size > MAX_CONFIG_BYTES) {
+      return false;
+    }
+    const text = readFileSync(file, 'utf8');
+    return findSecrets(text).findings.length > 0 || hasNamedSecret(text);
   } catch {
     return false;
   }

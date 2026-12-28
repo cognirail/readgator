@@ -11,6 +11,7 @@ import {
   redact,
   redactAssignments,
 } from './gator-rules/index.ts';
+import { NamedSecretMask } from './named-secret.ts';
 import { SecretDocumentMask } from './secret-document.ts';
 
 /** 没查完或出错时代替整段内容 */
@@ -100,19 +101,14 @@ function findHitContent(line: string, toFile: FileLookup): number | undefined {
   return undefined;
 }
 
-function maskLine(line: string, diff: DiffReader, toFile: FileLookup): string {
-  // --color=always 会在路径与行号之间插颜色码
-  const plain = line.includes('\u{1B}') ? stripVTControlCharacters(line) : line;
-  const from = diff.next(plain) ?? findHitContent(plain, toFile);
-  return from === undefined ? line : plain.slice(0, from) + redactAssignments(plain.slice(from));
-}
-
 /**
- * 搜索结果与 diff 里来自 .env 这类文件的行、内容是 Kubernetes Secret 的部分，值全部遮住。
+ * 搜索结果与 diff 里来自 .env 这类文件的行、内容是 Kubernetes Secret 的部分，值全部遮住；
+ * 其他行只遮名字像密钥、值像随机串的。
  * 一份输出用同一个：diff 的文件名和内容、Secret 的各行可能分几次到。
  */
 export class LinesMask {
   private readonly diff = new DiffReader();
+  private readonly named = new NamedSecretMask();
   private readonly documents = new SecretDocumentMask();
   private readonly toFile: FileLookup;
 
@@ -120,8 +116,17 @@ export class LinesMask {
     this.toFile = toFile;
   }
 
+  private maskLine(line: string): string {
+    // --color=always 会在路径与行号之间插颜色码
+    const plain = line.includes('\u{1B}') ? stripVTControlCharacters(line) : line;
+    const from = this.diff.next(plain) ?? findHitContent(plain, this.toFile);
+    return from === undefined
+      ? this.named.next(line)
+      : plain.slice(0, from) + redactAssignments(plain.slice(from));
+  }
+
   push(text: string): string {
-    const lines = text.split('\n').map((line) => maskLine(line, this.diff, this.toFile));
+    const lines = text.split('\n').map((line) => this.maskLine(line));
     return this.documents.push(lines.join('\n'));
   }
 

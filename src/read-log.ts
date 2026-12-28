@@ -14,6 +14,7 @@ import path from 'node:path';
 import { unwrapEval } from './file-lookup.ts';
 import { findPlaceholders, redact } from './gator-rules/index.ts';
 import { HIDDEN, mapStrings } from './mask.ts';
+import { SECRET_NAME } from './named-secret.ts';
 import { OriginalLines } from './original-lines.ts';
 import { COMMAND_KEYS, PATH_KEYS, pickStrings, type ToolInput } from './tool-result.ts';
 
@@ -26,8 +27,7 @@ const MAX_SAMPLES = 40;
 const MAX_LENGTH = 200;
 
 /** 名字和值：DB_PASSWORD=…、"apiKey": "…" */
-const ASSIGNMENT = /([\w.-]{1,100})(["']? {0,3}[:=] {0,3}["']?)([^\s"'`,;(){}<>$]{8,})/g;
-const SECRET_NAME = /passw(?:or)?d|secret|token|credential|(?:api|access|private)[_-]?key/i;
+const ASSIGNMENT = /([\w.-]{1,100})(["']? {0,40}[:=] {0,40}["']?)([^\s"'`,;(){}<>$]{8,})/g;
 /** 压缩过的代码一行有几 MB，只看开头 */
 const MAX_SCANNED = 5000;
 /** 没有名字的长串。样本行宁可多藏；命令和路径藏得少一点，否则看不出读了什么 */
