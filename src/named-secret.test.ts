@@ -42,6 +42,17 @@ void test('各种写法都遮，名字和后面的内容不变', () => {
     "tool --api-key '<>'",
     'tokenUrl: https://a.com/p?access_token=<>',
     'api.key=<>',
+    'private key: <>',
+    '"Secret Access Key": "<>"',
+    'Secret Key = <>',
+    'apiKeys: ["<>"]',
+    "API_KEYS = [ '<>', 'short', '<>' ]",
+    String.raw`{\"tokens\":[\"<>\",\"<>\"]}`,
+    "const apiKey = process.env.API_KEY || '<>';",
+    'const token = options.token ?? "<>";',
+    'token: "Bearer <>"',
+    'curl -H "Authorization: Bearer <>" https://a.com',
+    'authorization: Basic <>',
   ];
   for (const template of templates) {
     assert.equal(
@@ -49,6 +60,22 @@ void test('各种写法都遮，名字和后面的内容不变', () => {
       template.split('<>').join(MASKED_VALUE),
     );
   }
+});
+
+function paint(text: string): string {
+  return `\u{1B}[01;31m${text}\u{1B}[0m`;
+}
+
+void test('名字或值带颜色码也遮；没有要遮的行，颜色码留着', () => {
+  for (const [line, masked] of [
+    [`${paint('API_KEY')}=${FAKE_RANDOM}`, `API_KEY=${MASKED_VALUE}`],
+    [`API_KEY=${paint(FAKE_RANDOM)}`, `API_KEY=${MASKED_VALUE}`],
+    [`DB_${paint('PASSWORD')}: ${FAKE_RANDOM}`, `DB_PASSWORD: ${MASKED_VALUE}`],
+  ]) {
+    assert.equal(maskToolResult({}, line), masked);
+  }
+  const plain = `${paint('PORT')}=3000`;
+  assert.equal(maskToolResult({}, plain), plain);
 });
 
 void test('随机串里有斜杠、加号、转义的斜杠，照样整个遮住', () => {
@@ -83,6 +110,25 @@ void test('环境变量的名字在上一行，值也遮住', () => {
   );
 });
 
+void test('长字符串换到了下一行，值也遮住', () => {
+  for (const template of [
+    "  token:\n    '<>',",
+    'const apiKey =\n  "<>";',
+    '+const apiKey: string =\n+  "<>";',
+    "7-  token:\n8-    '<>',",
+  ]) {
+    assert.equal(
+      maskToolResult(
+        {},
+        template.replace('<>', () => FAKE_RANDOM),
+      ),
+      template.replace('<>', () => MASKED_VALUE),
+    );
+  }
+  const other = `token:\n  id: "${FAKE_RANDOM}"\n  '${FAKE_RANDOM}'`;
+  assert.equal(maskToolResult({}, other), other);
+});
+
 void test('名字像密钥、值不是密钥的不动', () => {
   const lines = [
     'const token = await createAccessTokenForUser2(userId);',
@@ -97,6 +143,9 @@ void test('名字像密钥、值不是密钥的不动', () => {
     "passwordTip: '密码长度为8到16位，至少包含1个字母a和1个数字'",
     'password: aaaaaaaaaaaaaaaa1111',
     `commit: ${FAKE_RANDOM}`,
+    'const token = cachedToken || createAccessTokenForUser2Production1;',
+    "tokens: ['access-token-v2', 'refresh-token-v2-production']",
+    'Basic authentication is required for internal-admin-panel-v2',
   ];
   for (const line of lines) {
     assert.equal(maskNamedSecrets(line), line);
@@ -104,18 +153,36 @@ void test('名字像密钥、值不是密钥的不动', () => {
 });
 
 void test('几 MB 长的一行也很快', () => {
-  const line = `${'token'.repeat(200_000)}${'secret="a1'.repeat(200_000)}`;
-  const from = performance.now();
-  maskNamedSecrets(line);
-  assert.ok(performance.now() - from < 2000);
+  for (const line of [
+    `${'token'.repeat(200_000)}${'secret="a1'.repeat(200_000)}`,
+    'secret=['.repeat(300_000),
+    'token || '.repeat(300_000),
+    `tokens: [${'"a1'.repeat(700_000)}`,
+  ]) {
+    const from = performance.now();
+    maskNamedSecrets(line);
+    assert.ok(performance.now() - from < 2000);
+  }
 });
 
-void test('普通文件里有这类值时，命令不能把占位符写回去', () => {
+void test('读出来会被遮的普通文件，命令不能把占位符写回去', () => {
   const directory = mkdtempSync(path.join(tmpdir(), 'readgator-named-'));
-  const file = path.join(directory, 'config.ts');
-  const command = `echo 'apiKey: "${MASKED_VALUE}"' > ${file}`;
-  writeFileSync(file, 'apiKey: "short"');
-  assert.equal(findPlaceholderWrite('Bash', { command }), undefined);
-  writeFileSync(file, `apiKey: "${FAKE_RANDOM}"`);
-  assert.match(findPlaceholderWrite('Bash', { command }) ?? '', /占位符/);
+  const file = path.join(directory, 'deployment.yaml');
+  const commands = [
+    `echo 'apiKey: "${MASKED_VALUE}"' > ${file}`,
+    `echo '${MASKED_VALUE}' | tee ${file}`,
+    `sed -i '' 's/a/${MASKED_VALUE}/' ${file}`,
+  ];
+  for (const command of commands) {
+    writeFileSync(file, 'apiKey: "short"');
+    assert.equal(findPlaceholderWrite('Bash', { command }), undefined);
+    for (const text of [
+      `apiKey: "${FAKE_RANDOM}"`,
+      toEnvironment(FAKE_RANDOM, 'a'),
+      `token:\n  '${FAKE_RANDOM}'`,
+    ]) {
+      writeFileSync(file, text);
+      assert.match(findPlaceholderWrite('Bash', { command }) ?? '', /占位符/);
+    }
+  }
 });

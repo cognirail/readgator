@@ -104,7 +104,15 @@ printf 'ghp''_%036d\n' 0
 
 值至少 16 个字符、有 8 种以上不同字符，并且字母数字混在一起的段加起来至少 12 个字符，才算随机串；变量、模板和网址不算。规则在 `src/named-secret.ts`。它只管遮盖，不在 gator-rules 里：gitGator 误拦一处就推不了代码。文件哈希这类值，名字里正好有 token、secret 时会被误遮。
 
-名字和值要在同一行；例外是 Kubernetes 的 `- name: API_KEY` 加下一行 `value: …`。随机串也会漏掉一小部分：16 位的约 6%，32 位以上几乎没有。没加引号、又带 `, ; & | ( ) { } < >` 的密码多半认不出，或只遮前半截；`setApiKey("…")`、`getenv("API_KEY", "…")` 这类写在函数参数里的也认不出。
+名字和值要在同一行；例外有两种：Kubernetes 的 `- name: API_KEY` 加下一行 `value: …`；`apiKey =` 在行尾，带引号的值单独占下一行。随机串也会漏掉一小部分：16 位的约 6%，32 位以上几乎没有。没加引号、又带 `, ; & | ( ) { } < >` 的密码多半认不出，或只遮前半截；`setApiKey("…")`、`getenv("API_KEY", "…")` 这类写在函数参数里的也认不出。
+
+`Bearer`、`Basic` 后面的随机串，前面叫什么名字都遮。数组写在一行里时，每一项都遮。
+
+下面这些写法也认不出：
+
+- 单行的 `{"name": "DB_PASSWORD", "value": "…"}`，AWS 那种大写的 `"Name"`、`"Value"`。
+- `config['apiKey'] = "…"`、`<password>…</password>`、表格，以及分成几行写的数组。
+- 名字里没有上面那些词的：`DB_PASS`、`passphrase`、`SIGNING_KEY`、`encryptionKey`，以及 `postgres://用户:密码@主机` 里的密码。
 
 ## 挡不住什么
 

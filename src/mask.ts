@@ -120,9 +120,11 @@ export class LinesMask {
     // --color=always 会在路径与行号之间插颜色码
     const plain = line.includes('\u{1B}') ? stripVTControlCharacters(line) : line;
     const from = this.diff.next(plain) ?? findHitContent(plain, this.toFile);
-    return from === undefined
-      ? this.named.next(line)
-      : plain.slice(0, from) + redactAssignments(plain.slice(from));
+    if (from !== undefined) {
+      return plain.slice(0, from) + redactAssignments(plain.slice(from));
+    }
+    const masked = this.named.next(plain);
+    return masked === plain ? line : masked;
   }
 
   push(text: string): string {

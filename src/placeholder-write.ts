@@ -1,9 +1,15 @@
 // 拦下把占位符写进文件的调用：写进去会盖掉真正的值。
 import { readFileSync, statSync } from 'node:fs';
 
-import { createFileLookup, splitWords, unquote, unwrapEval } from './file-lookup.ts';
-import { findPlaceholders, findSecrets, isSensitivePath } from './gator-rules/index.ts';
-import { hasNamedSecret } from './named-secret.ts';
+import {
+  createFileLookup,
+  type FileLookup,
+  splitWords,
+  unquote,
+  unwrapEval,
+} from './file-lookup.ts';
+import { findPlaceholders, isSensitivePath } from './gator-rules/index.ts';
+import { maskText } from './mask.ts';
 import { COMMAND_KEYS, PATH_KEYS, pickStrings, type ToolInput } from './tool-result.ts';
 
 const WRITE_TOOLS =
@@ -103,13 +109,15 @@ function doesFileHave(path: string, placeholder: string): boolean {
 /** 放密钥的配置文件都不大；更大的多半是日志，查它会让命令等好几秒 */
 const MAX_CONFIG_BYTES = 1024 * 1024;
 
-function doesFileHaveSecret(file: string | undefined): boolean {
+function doesFileHaveSecret(name: string, toFile: FileLookup): boolean {
   try {
+    const file = toFile(name);
     if (file === undefined || statSync(file).size > MAX_CONFIG_BYTES) {
       return false;
     }
+    // 和读的时候用同一个判断：读出来会被遮的，就不让占位符盖掉
     const text = readFileSync(file, 'utf8');
-    return findSecrets(text).findings.length > 0 || hasNamedSecret(text);
+    return maskText(text, false, toFile) !== text;
   } catch {
     return false;
   }
@@ -127,7 +135,7 @@ export function findPlaceholderWrite(toolName: string, input: ToolInput): string
       .map(({ start, end }) => text.slice(start, end))
       .find((placeholder) =>
         kind === 'command'
-          ? paths.some((path) => isSensitivePath(path) || doesFileHaveSecret(toFile(path)))
+          ? paths.some((path) => isSensitivePath(path) || doesFileHaveSecret(path, toFile))
           : paths.length === 0 || paths.some((path) => !doesFileHave(path, placeholder)),
       );
     if (found !== undefined) {
