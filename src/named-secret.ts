@@ -26,9 +26,9 @@ const QUOTED = String.raw`\\*["'\x60]${NOT_REFERENCE}(?:[^\s"'\x60\\]|${ESCAPE})
 /** & 后面是网址里的下一个参数 */
 const BARE = String.raw`${NOT_REFERENCE}(?:[^\s"'\x60\\,;(){}<>&|]|${ESCAPE}){16,}`;
 const NAMED_VALUE = new RegExp(`(${NAME}|${SCHEME})(${QUOTED}|${BARE})`, 'gi');
-/** apiKeys: ["…", "…"]，要写在同一行 */
+/** apiKeys: ["…", "…"]，要写在同一行，只管加了引号的项 */
 const LIST_START = new RegExp(String.raw`${KEYWORD}(?:\\*["'\x60])?${EQUALS}\[`, 'gi');
-const LIST_ITEM = new RegExp(String.raw`(?<=(?:^|,)\s{0,40})(?:${QUOTED}|${BARE})`, 'g');
+const LIST_ITEM = new RegExp(QUOTED, 'g');
 /** process.env.API_KEY || '…' 里的默认值。没加引号的是另一个变量，不算 */
 const NAMED_FALLBACK = new RegExp(
   String.raw`(${KEYWORD}\s{0,3}(?:\|\||\?\?)\s{0,40})(${QUOTED})`,

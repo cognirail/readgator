@@ -106,12 +106,13 @@ printf 'ghp''_%036d\n' 0
 
 名字和值要在同一行；例外有两种：Kubernetes 的 `- name: API_KEY` 加下一行 `value: …`；`apiKey =` 在行尾，带引号的值单独占下一行。随机串也会漏掉一小部分：16 位的约 6%，32 位以上几乎没有。没加引号、又带 `, ; & | ( ) { } < >` 的密码多半认不出，或只遮前半截；`setApiKey("…")`、`getenv("API_KEY", "…")` 这类写在函数参数里的也认不出。
 
-`Bearer`、`Basic` 后面的随机串，前面叫什么名字都遮。数组写在一行里时，每一项都遮。
+`Bearer`、`Basic` 后面的随机串，前面叫什么名字都遮。数组写在一行里时，加了引号的每一项都遮。
 
 下面这些写法也认不出：
 
 - 单行的 `{"name": "DB_PASSWORD", "value": "…"}`，AWS 那种大写的 `"Name"`、`"Value"`。
-- `config['apiKey'] = "…"`、`<password>…</password>`、表格，以及分成几行写的数组。
+- `config['apiKey'] = "…"`、`<password>…</password>`、表格。
+- 数组分成几行写、项没加引号，或者前面某一项里带 `]`。
 - 名字里没有上面那些词的：`DB_PASS`、`passphrase`、`SIGNING_KEY`、`encryptionKey`，以及 `postgres://用户:密码@主机` 里的密码。
 
 ## 挡不住什么
