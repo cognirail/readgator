@@ -47,6 +47,8 @@ void test('各种写法都遮，名字和后面的内容不变', () => {
     'Secret Key = <>',
     'apiKeys: ["<>"]',
     "API_KEYS = [ '<>', 'short', '<>' ]",
+    'apiKeys: [<>, <>]',
+    'apiKeys: ["<>", <>, short] # 备注',
     String.raw`{\"tokens\":[\"<>\",\"<>\"]}`,
     "const apiKey = process.env.API_KEY || '<>';",
     'const token = options.token ?? "<>";',
@@ -158,6 +160,8 @@ void test('几 MB 长的一行也很快', () => {
     'secret=['.repeat(300_000),
     'token || '.repeat(300_000),
     `tokens: [${'"a1'.repeat(700_000)}`,
+    `tokens: [${'"abc", '.repeat(1_000_000)}]`,
+    'secret=['.repeat(400_000) + 'token || '.repeat(306_000),
   ]) {
     const from = performance.now();
     maskNamedSecrets(line);

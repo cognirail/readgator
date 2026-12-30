@@ -27,8 +27,8 @@ const QUOTED = String.raw`\\*["'\x60]${NOT_REFERENCE}(?:[^\s"'\x60\\]|${ESCAPE})
 const BARE = String.raw`${NOT_REFERENCE}(?:[^\s"'\x60\\,;(){}<>&|]|${ESCAPE}){16,}`;
 const NAMED_VALUE = new RegExp(`(${NAME}|${SCHEME})(${QUOTED}|${BARE})`, 'gi');
 /** apiKeys: ["…", "…"]，要写在同一行 */
-const NAMED_LIST = new RegExp(String.raw`${KEYWORD}(?:\\*["'\x60])?${EQUALS}\[[^\]]{16,}`, 'gi');
-const LIST_ITEM = new RegExp(QUOTED, 'g');
+const LIST_START = new RegExp(String.raw`${KEYWORD}(?:\\*["'\x60])?${EQUALS}\[`, 'gi');
+const LIST_ITEM = new RegExp(String.raw`(?<=(?:^|,)\s{0,40})(?:${QUOTED}|${BARE})`, 'g');
 /** process.env.API_KEY || '…' 里的默认值。没加引号的是另一个变量，不算 */
 const NAMED_FALLBACK = new RegExp(
   String.raw`(${KEYWORD}\s{0,3}(?:\|\||\?\?)\s{0,40})(${QUOTED})`,
@@ -59,9 +59,27 @@ function maskValue(quoted: string): string {
   return isRandom(quoted.slice(quote.length)) ? quote + PLACEHOLDER : quoted;
 }
 
+/** 用一条正则匹配整个数组，几 MB 长时会栈溢出，所以只匹配开头，再找右括号 */
+function maskLists(line: string): string {
+  let output = '';
+  let from = 0;
+  for (const { 0: start, index } of line.matchAll(LIST_START)) {
+    // 在上一个数组里面的，已经查过了
+    if (index < from) {
+      continue;
+    }
+    const first = index + start.length;
+    const close = line.indexOf(']', first);
+    const end = close === -1 ? line.length : close;
+    const items = line.slice(first, end).replaceAll(LIST_ITEM, (item) => maskValue(item));
+    output += line.slice(from, first) + items;
+    from = end;
+  }
+  return output + line.slice(from);
+}
+
 export function maskNamedSecrets(line: string): string {
-  return line
-    .replaceAll(NAMED_LIST, (list) => list.replaceAll(LIST_ITEM, (item) => maskValue(item)))
+  return maskLists(line)
     .replaceAll(NAMED_FALLBACK, (_, name: string, quoted: string) => name + maskValue(quoted))
     .replaceAll(NAMED_VALUE, (whole, name: string, quoted: string, at: number, all: string) => {
       // 后面跟着左括号的是函数名
