@@ -41,9 +41,9 @@ function isEquals(content: string): boolean {
   return /^\s*(?:export\s+)?[\w.-]+\s*=/.test(content);
 }
 
-/** 名字: 值 */
+/** 名字: 值。引号要成对："scan:secrets:history": "…" 从冒号切开后只剩右引号，不是文件里的一行 */
 function isColon(content: string): boolean {
-  return /^\s*["']?[\w-]+["']?\s*:(?:\s|$)/.test(content);
+  return /^\s*(["']?)[\w-]+\1\s*:(?:\s|$)/.test(content);
 }
 
 interface Hit {

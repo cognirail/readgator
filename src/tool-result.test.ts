@@ -194,6 +194,9 @@ void test('看起来像分隔符、但不是敏感文件搜索结果的行不变
     'credentials: mode=read-only',
     'secrets: status: ok',
     'kubeconfig: context: dev-cluster',
+    '    "scan:secrets:history": "docker run --rm gitleaks git /repo",',
+    '23:    "scan:secrets:history": "docker run --rm gitleaks git /repo",',
+    "  'scan:secrets:history': 'gitleaks git',",
   ].join('\n');
   assert.equal(maskToolResult({}, text), text);
 });
